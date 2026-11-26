@@ -10,8 +10,10 @@ class SocketService {
   static Timer? _heartbeatTimer;
   static String? _currentScreenId;
   static String? _currentContent = 'queue';
+  static String _doctorStatus = 'AVAILABLE';
   static int _appliedConfigVersion = 0;
   static int _mediaManifestVersion = 1;
+  static int _heartbeatSeconds = 15;
   static bool _queueConnected = true;
   static bool _isForeground = true;
   static DateTime _queueLastUpdateAt = DateTime.now();
@@ -203,27 +205,38 @@ class SocketService {
 
   static void updateDiagnostics({
     String? content,
+    String? doctorStatus,
     int? appliedVersion,
     int? manifestVersion,
+    int? heartbeatSeconds,
     bool? queueConnected,
     DateTime? queueLastUpdate,
     bool? isForeground,
   }) {
     if (content != null) _currentContent = content;
+    if (doctorStatus != null) _doctorStatus = doctorStatus;
     if (appliedVersion != null) _appliedConfigVersion = appliedVersion;
     if (manifestVersion != null) _mediaManifestVersion = manifestVersion;
     if (queueConnected != null) _queueConnected = queueConnected;
     if (queueLastUpdate != null) _queueLastUpdateAt = queueLastUpdate;
     if (isForeground != null) _isForeground = isForeground;
+
+    if (heartbeatSeconds != null && heartbeatSeconds >= 5 && heartbeatSeconds != _heartbeatSeconds) {
+      _heartbeatSeconds = heartbeatSeconds;
+      if (_socket != null && _socket!.connected && _currentScreenId != null) {
+        _startHeartbeat();
+      }
+    }
   }
 
   static void _startHeartbeat() {
     _heartbeatTimer?.cancel();
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    _heartbeatTimer = Timer.periodic(Duration(seconds: _heartbeatSeconds), (_) {
       if (_socket != null && _socket!.connected && _currentScreenId != null) {
         _socket!.emit('screen:heartbeat', {
           'screenId': _currentScreenId,
           'currentContent': _currentContent,
+          'doctorStatus': _doctorStatus,
           'playerVersion': AppConfig.appVersion,
           'appliedConfigVersion': _appliedConfigVersion,
           'mediaManifestVersion': _mediaManifestVersion,

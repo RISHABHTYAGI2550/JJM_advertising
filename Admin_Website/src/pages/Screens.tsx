@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Screen, Department } from '../types';
 import { api } from '../services/api';
+import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
 
 interface ScreensPageProps {
   screens: Screen[];
@@ -258,7 +259,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
 
         <button className="btn btn-primary" onClick={onOpenPairModal}>
           <Plus size={15} />
-          <span>+ Pair New TV</span>
+          <span>Pair New TV</span>
         </button>
       </div>
 
@@ -430,6 +431,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
             const isOnline = screen.connectionStatus === 'online';
             const isPaused = screen.isPaused;
             const isPowerOff = screen.powerState === 'off';
+            const urlMismatch = hasQueueUrlMismatch(screen.queueUrl, dept?.defaultQueueUrl);
 
             return (
               <div
@@ -502,8 +504,8 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                   >
                     <div>
                       <span style={{ color: 'var(--text-muted)' }}>Now Showing:</span>
-                      <div style={{ fontWeight: 600, color: 'var(--text-main)', marginTop: '2px', textTransform: 'capitalize' }}>
-                        {screen.currentContent === 'queue' ? 'Queue Display' : screen.currentContent || 'Queue'}
+                      <div style={{ fontWeight: 600, color: 'var(--text-main)', marginTop: '2px' }}>
+                        {formatScreenContentLabel(screen.currentContent)}
                       </div>
                     </div>
 
@@ -519,6 +521,23 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                       <div style={{ fontWeight: 500, color: 'var(--text-secondary)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {screen.queueUrl || 'None'}
                       </div>
+                      {urlMismatch && (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            marginTop: '4px',
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            color: '#A36B15',
+                          }}
+                          title={`Differs from ${dept?.name}'s default queue URL (${dept?.defaultQueueUrl})`}
+                        >
+                          <AlertTriangle size={11} />
+                          <span>Differs from dept URL</span>
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -673,12 +692,31 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                     <td>{dept?.name || 'Department'}</td>
                     <td>{screen.location}</td>
                     <td>
-                      <span className="badge badge-neutral" style={{ textTransform: 'capitalize' }}>
-                        {screen.currentContent === 'queue' ? 'Queue Display' : screen.currentContent || 'Queue'}
+                      <span className="badge badge-neutral">
+                        {formatScreenContentLabel(screen.currentContent)}
                       </span>
                     </td>
-                    <td style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {screen.queueUrl || '-'}
+                    <td style={{ maxWidth: '180px' }}>
+                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {screen.queueUrl || '-'}
+                      </div>
+                      {hasQueueUrlMismatch(screen.queueUrl, dept?.defaultQueueUrl) && (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            color: '#A36B15',
+                            marginTop: '2px',
+                          }}
+                          title={`Differs from ${dept?.name}'s default queue URL (${dept?.defaultQueueUrl})`}
+                        >
+                          <AlertTriangle size={11} />
+                          <span>Differs from dept URL</span>
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className="badge badge-purple">
@@ -801,6 +839,46 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                     placeholder="https://hms.jjmhospitalkashipur.com/qd/DOC038"
                     required
                   />
+                  {(() => {
+                    const selectedEditDept = departments.find((d) => d.id === editDepartmentId);
+                    if (!hasQueueUrlMismatch(editQueueUrl, selectedEditDept?.defaultQueueUrl) || !selectedEditDept) {
+                      return null;
+                    }
+                    return (
+                      <div
+                        style={{
+                          marginTop: '8px',
+                          padding: '10px 12px',
+                          borderRadius: 'var(--radius-sm)',
+                          backgroundColor: 'var(--warning-subtle)',
+                          border: '1px solid #FCDFA7',
+                          color: '#92400E',
+                          fontSize: '12px',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                          <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                          <span>
+                            Queue URL differs from <strong>{selectedEditDept.name}</strong>&apos;s default URL (
+                            <code>{selectedEditDept.defaultQueueUrl}</code>). Visiting hours follow the assigned
+                            department, so this URL may belong to a different doctor.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => setEditQueueUrl(selectedEditDept.defaultQueueUrl)}
+                          style={{ flexShrink: 0, fontSize: '11px', padding: '4px 8px' }}
+                        >
+                          Use Dept URL
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import express, { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
@@ -21,6 +22,10 @@ import playlistsRouter from './routes/playlists.routes';
 import displayRouter from './routes/display.routes';
 import auditRouter from './routes/audit.routes';
 import emergencyRouter from './routes/emergency.routes';
+import settingsRouter from './routes/settings.routes';
+import { settingsRepo, verifySecretScrypt } from './db/repositories/settingsRepository';
+import { getSystemNow, isTestClockAllowed, setTestClockIso } from './utils/testClock';
+import { resolverService } from './services/resolverService';
 
 const app = express();
 const server = http.createServer(app);
@@ -102,29 +107,44 @@ app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
-// ─── Simple in-memory rate limiter for pairing endpoint ─────────────────────
-const pairRateMap = new Map<string, { count: number; resetAt: number }>();
-const pairingRateLimiter = (req: Request, res: Response, next: NextFunction) => {
-  const ip = req.ip || 'unknown';
-  const now = Date.now();
-  const entry = pairRateMap.get(ip);
-  if (entry && entry.resetAt > now) {
-    if (entry.count >= 10) {
-      return res.status(429).json({ success: false, message: 'Too many pairing attempts. Please wait 60 seconds.' });
+// ─── In-memory rate limiters ─────────────────────────────────────────────────
+const createRateLimiter = (maxAttempts: number, windowMs: number, message: string) => {
+  const attempts = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const entry = attempts.get(ip);
+    if (entry && entry.resetAt > now) {
+      if (entry.count >= maxAttempts) {
+        return res.status(429).json({ success: false, message });
+      }
+      entry.count++;
+    } else {
+      attempts.set(ip, { count: 1, resetAt: now + windowMs });
     }
-    entry.count++;
-  } else {
-    pairRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
-  }
-  return next();
+    return next();
+  };
 };
+
+const pairingRateLimiter = createRateLimiter(
+  10,
+  60_000,
+  'Too many pairing attempts. Please wait 60 seconds.'
+);
+
+const loginRateLimiter = createRateLimiter(
+  10,
+  15 * 60_000,
+  'Too many login attempts. Please try again later.'
+);
 
 // ─── Admin token authentication middleware ──────────────────────────────────
 // Active admin sessions (SQLite backed so it survives server restarts)
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const adminSessions = new Map<string, { createdAt: number }>();
 
 export function createAdminSession(): string {
-  const token = `ADM-${Date.now().toString(36)}-${Math.random().toString(36).substring(2)}`;
+  const token = `ADM-${crypto.randomBytes(32).toString('hex')}`;
   const now = Date.now();
   adminSessions.set(token, { createdAt: now });
   try {
@@ -135,21 +155,35 @@ export function createAdminSession(): string {
   return token;
 }
 
+const deleteExpiredSession = (token: string) => {
+  adminSessions.delete(token);
+  try {
+    sqlite.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
+  } catch {}
+};
+
 const isValidAdminToken = (token: string): boolean => {
-  if (token === 'LOCAL_FALLBACK_TOKEN_123') return true;
-  if (adminSessions.has(token)) return true;
+  if (!token) return false;
+  const now = Date.now();
+  const memSession = adminSessions.get(token);
+  if (memSession) {
+    if (now - memSession.createdAt < SESSION_TTL_MS) {
+      return true;
+    }
+    deleteExpiredSession(token);
+    return false;
+  }
   try {
     const row = sqlite.prepare('SELECT token, created_at FROM admin_sessions WHERE token = ?').get(token) as
       | { token: string; created_at: number }
       | undefined;
     if (row) {
       // 24-hour expiration
-      if (Date.now() - row.created_at < 24 * 60 * 60 * 1000) {
+      if (now - row.created_at < SESSION_TTL_MS) {
         adminSessions.set(token, { createdAt: row.created_at });
         return true;
-      } else {
-        sqlite.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
       }
+      deleteExpiredSession(token);
     }
   } catch {}
   return false;
@@ -168,14 +202,91 @@ const requireAdminAuth = (req: Request, res: Response, next: NextFunction) => {
   return res.status(401).json({ success: false, message: 'Unauthorized. Admin session required.' });
 };
 
-// ─── Admin login route (server-side credential check) ──────────────────────
-app.post('/api/auth/login', (req: Request, res: Response) => {
-  const { email, password, pin } = req.body;
-  const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'JJMads@Vibesoft.in';
-  const ADMIN_PASS = process.env.ADMIN_PASSWORD || 'JJM@#ads';
-  const ADMIN_PIN = process.env.ADMIN_PIN || '935989';
+const safeEqual = (a: string, b: string): boolean => {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+};
 
-  if (email?.trim() !== ADMIN_EMAIL || password?.trim() !== ADMIN_PASS || String(pin) !== ADMIN_PIN) {
+export function getActiveAdminEmail(): string | null {
+  const stored = settingsRepo.getStoredCredentialHashes();
+  return stored.email || process.env.ADMIN_EMAIL?.trim() || null;
+}
+
+export function verifyCurrentPasswordAndPin(
+  password: string,
+  pin: string
+): { configured: boolean; valid: boolean; email: string | null } {
+  const stored = settingsRepo.getStoredCredentialHashes();
+  if (stored.passwordHash && stored.pinHash) {
+    const email = stored.email || process.env.ADMIN_EMAIL?.trim() || null;
+    const ok = verifySecretScrypt(password, stored.passwordHash) && verifySecretScrypt(pin, stored.pinHash);
+    return { configured: true, valid: ok, email };
+  }
+
+  const envEmail = process.env.ADMIN_EMAIL?.trim() || null;
+  const envPass = process.env.ADMIN_PASSWORD?.trim();
+  const envPin = process.env.ADMIN_PIN?.trim();
+  if (!envEmail || !envPass || !envPin) {
+    return { configured: false, valid: false, email: null };
+  }
+  const ok = safeEqual(password, envPass) && safeEqual(pin, envPin);
+  return { configured: true, valid: ok, email: envEmail };
+}
+
+export function invalidateOtherAdminSessions(keepToken: string): number {
+  let removed = 0;
+  for (const token of Array.from(adminSessions.keys())) {
+    if (token !== keepToken) {
+      adminSessions.delete(token);
+      removed++;
+    }
+  }
+  try {
+    const res = sqlite.prepare('DELETE FROM admin_sessions WHERE token != ?').run(keepToken || '');
+    removed = Math.max(removed, res.changes);
+  } catch (err: any) {
+    Logger.warn(`[Auth] Failed to prune other sessions from SQLite: ${err.message}`);
+  }
+  return removed;
+}
+
+// ─── Admin login route (server-side credential check) ──────────────────────
+app.post('/api/auth/login', loginRateLimiter, (req: Request, res: Response) => {
+  const stored = settingsRepo.getStoredCredentialHashes();
+  const hasStoredCreds = Boolean(stored.passwordHash && stored.pinHash && stored.email);
+
+  const ADMIN_EMAIL = hasStoredCreds ? stored.email! : process.env.ADMIN_EMAIL?.trim();
+  const ADMIN_PASS = process.env.ADMIN_PASSWORD?.trim();
+  const ADMIN_PIN = process.env.ADMIN_PIN?.trim();
+
+  if (!hasStoredCreds && (!ADMIN_EMAIL || !ADMIN_PASS || !ADMIN_PIN)) {
+    const missing = [
+      !ADMIN_EMAIL && 'ADMIN_EMAIL',
+      !ADMIN_PASS && 'ADMIN_PASSWORD',
+      !ADMIN_PIN && 'ADMIN_PIN',
+    ].filter(Boolean);
+    Logger.error(`[Auth] Admin login failed: missing required environment variable(s): ${missing.join(', ')}`);
+    return res.status(503).json({
+      success: false,
+      message: 'Admin authentication is not configured on the server.',
+    });
+  }
+
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+  const pin = req.body?.pin !== undefined && req.body?.pin !== null ? String(req.body.pin).trim() : '';
+
+  if (!email || !password || !pin) {
+    return res.status(400).json({ success: false, message: 'Email, password, and PIN are required.' });
+  }
+
+  const emailOk = safeEqual(email, ADMIN_EMAIL!);
+  const passAndPinOk = hasStoredCreds
+    ? verifySecretScrypt(password, stored.passwordHash!) && verifySecretScrypt(pin, stored.pinHash!)
+    : safeEqual(password, ADMIN_PASS!) && safeEqual(pin, ADMIN_PIN!);
+
+  if (!emailOk || !passAndPinOk) {
     return res.status(401).json({ success: false, message: 'Invalid credentials or PIN' });
   }
 
@@ -198,10 +309,13 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
 
 
 // Serve static uploaded media with open CORS
+const STATIC_UPLOADS_DIR = process.env.UPLOAD_DIR?.trim()
+  ? path.resolve(path.join(__dirname, '..'), process.env.UPLOAD_DIR.trim())
+  : path.join(__dirname, '../uploads');
 app.use(
   '/uploads',
   cors(),
-  express.static(path.join(__dirname, '../uploads'), {
+  express.static(STATIC_UPLOADS_DIR, {
     setHeaders: (res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
     },
@@ -233,7 +347,27 @@ app.use('/api/campaigns', requireAdminAuth, campaignsRouter);
 app.use('/api/playlists', requireAdminAuth, playlistsRouter);
 app.use('/api/audit-logs', requireAdminAuth, auditRouter);
 app.use('/api/emergency', requireAdminAuth, emergencyRouter);
+app.use('/api/settings', requireAdminAuth, settingsRouter);
 
+// Test-only injectable clock route (NEVER mounted in production or when ENABLE_TEST_CLOCK !== 'true')
+if (isTestClockAllowed()) {
+  app.post('/api/test/clock', requireAdminAuth, (req: Request, res: Response) => {
+    try {
+      const iso = req.body?.iso !== undefined ? (req.body.iso ? String(req.body.iso) : null) : null;
+      const now = setTestClockIso(iso);
+      if (req.body?.pushConfig === true) {
+        const allScreens = screenRepo.getAll();
+        for (const scr of allScreens) {
+          const config = resolverService.resolveScreenConfig(scr.id);
+          io.to(`screen:${scr.id}`).emit('config:update', { config });
+        }
+      }
+      return res.json({ success: true, now: now.toISOString() });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+  });
+}
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
@@ -242,7 +376,7 @@ app.get('/api/health', (req, res) => {
     version: '2.0.0-PROD',
     system: 'JJM Hospital Queue & Signage Controller (Production V2)',
     uptime: process.uptime(),
-    timestamp: new Date().toISOString(),
+    timestamp: getSystemNow().toISOString(),
   });
 });
 
@@ -285,6 +419,7 @@ io.on('connection', (socket) => {
   socket.on('screen:heartbeat', ({
     screenId,
     currentContent,
+    doctorStatus,
     playerVersion,
     appliedConfigVersion,
     mediaManifestVersion,
@@ -307,6 +442,7 @@ io.on('connection', (socket) => {
             ? JSON.parse(screen.deviceMetadata || '{}')
             : screen.deviceMetadata || {}),
           ...(deviceMetadata || {}),
+          ...(doctorStatus ? { doctorStatus } : {}),
           isForeground: isForeground !== undefined ? isForeground : true,
         };
 
@@ -326,6 +462,7 @@ io.on('connection', (socket) => {
           appliedConfigVersion,
           targetConfigVersion: screen.targetConfigVersion,
           currentContent,
+          doctorStatus,
           isForeground: isForeground !== undefined ? isForeground : true,
         });
       } else {

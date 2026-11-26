@@ -472,6 +472,7 @@ p, .body-text {
   align-items: center;
   justify-content: space-between;
   background-color: #FFFFFF;
+  flex-shrink: 0;
 }
 
 .modal-body {
@@ -489,6 +490,7 @@ p, .body-text {
   justify-content: flex-end;
   gap: 10px;
   background-color: #FAF8FC;
+  flex-shrink: 0;
 }
 
 /* Fix for when a form wraps modal-body and modal-footer */

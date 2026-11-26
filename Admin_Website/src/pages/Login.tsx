@@ -67,28 +67,19 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
         password: password.trim(),
         pin: fullPin,
       });
-      if (res.data.success && res.data.token) {
+      if (res.data?.success && res.data?.token) {
         setAdminToken(res.data.token);
         localStorage.setItem('jjm_auth_user', res.data.email || email.trim());
         onLoginSuccess();
       } else {
-        setError('Authentication failed. Please try again.');
+        setError(res.data?.message || 'Authentication failed. Please try again.');
         setPin(['', '', '', '', '', '']);
         pinRefs[0].current?.focus();
       }
     } catch (err: any) {
-      // Fallback local auth if server is unreachable or route doesn't exist yet
-      if (
-        email.trim() === 'JJMads@Vibesoft.in' &&
-        password.trim() === 'JJM@#ads' &&
-        fullPin === '935989'
-      ) {
-        setAdminToken('LOCAL_FALLBACK_TOKEN_123');
-        localStorage.setItem('jjm_auth_user', email.trim());
-        onLoginSuccess();
-        return;
-      }
-      const msg = err.response?.data?.message || 'Invalid credentials or PIN. Access denied.';
+      const msg = !err.response
+        ? 'Unable to reach the authentication server. Please check your connection and try again.'
+        : err.response?.data?.message || 'Invalid credentials or PIN. Access denied.';
       setError(msg);
       setPin(['', '', '', '', '', '']);
       pinRefs[0].current?.focus();

@@ -28,6 +28,7 @@ interface CampaignsPageProps {
   departments: Department[];
   screens: Screen[];
   playlists?: Playlist[];
+  defaultAdDuration?: number;
   onOpenGlobalModal: () => void;
   onRefresh: () => void;
 }
@@ -38,6 +39,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   departments,
   screens,
   playlists = [],
+  defaultAdDuration = 15,
   onOpenGlobalModal,
   onRefresh,
 }) => {
@@ -80,7 +82,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
     setTargetScope('all');
     setTargetIds([]);
     setPriority(70);
-    setDuration(15);
+    setDuration(defaultAdDuration);
     setIntervalMinutes(5);
     setVideoMuted(true);
     setDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
@@ -247,7 +249,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
           </button>
           <button className="btn btn-primary btn-sm" onClick={openCreateModal}>
             <Plus size={14} />
-            <span>+ Create Campaign</span>
+            <span>Create Campaign</span>
           </button>
         </div>
       </div>

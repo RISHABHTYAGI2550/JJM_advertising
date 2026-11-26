@@ -97,6 +97,22 @@ class ApiService {
     return null;
   }
 
+  // Fetch public hospital & player settings for pairing screen
+  static Future<Map<String, dynamic>?> fetchPublicSettings() async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final url = Uri.parse('$baseUrl/api/display/settings');
+      final res = await http.get(url).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['settings'] is Map) {
+          return Map<String, dynamic>.from(data['settings']);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   // Fetch resolved display configuration for registered screen
   static Future<ResolvedConfig?> fetchDisplayConfig(String screenId) async {
     try {
@@ -194,6 +210,7 @@ class ApiService {
   static Future<void> sendHeartbeat({
     required String screenId,
     required String currentContent,
+    String? doctorStatus,
     int? appliedConfigVersion,
     int? mediaManifestVersion,
     bool? queueConnected,
@@ -207,6 +224,7 @@ class ApiService {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'currentContent': currentContent,
+          if (doctorStatus != null) 'doctorStatus': doctorStatus,
           'playerVersion': AppConfig.appVersion,
           'appliedConfigVersion': appliedConfigVersion,
           'mediaManifestVersion': mediaManifestVersion,

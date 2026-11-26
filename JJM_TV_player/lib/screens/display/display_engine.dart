@@ -11,12 +11,15 @@ import 'package:video_player/video_player.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../core/network/api_service.dart';
 import '../../core/storage/storage_service.dart';
 import '../../core/websocket/socket_service.dart';
 import '../../core/queue/queue_monitor.dart';
 import '../../core/config/app_config.dart';
+import '../../core/native/kiosk_channel.dart';
+import '../../core/schedule/visiting_hours.dart';
 import '../../models/display_models.dart';
 import '../pairing/pairing_view.dart';
 
@@ -69,6 +72,15 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   Timer? _itemTimer;
   Timer? _snapshotTimer;
   Timer? _emergencyAutoDismissTimer;
+  Timer? _scheduleTimer;
+  DoctorScheduleEvaluation? _doctorScheduleEval;
+  int _clockOffsetMs = 0;
+  bool _wasDoctorUnavailable = false;
+  bool _isKioskLocked = true;
+  bool _isNightlyRestarting = false;
+  DateTime? _lastRecoveryReloadAt;
+  int _staffExitTapCount = 0;
+  DateTime? _staffExitFirstTapAt;
 
   final GlobalKey _previewContainerKey = GlobalKey();
   late AnimationController _pulseController;
@@ -96,13 +108,170 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       staleThresholdSeconds: _config?.staleThresholdSeconds ?? 180,
       onStaleDetected: _handleQueueStale,
       onConnectionChanged: (isConnected) {
-        if (!isConnected && _currentState != DisplayState.EMERGENCY) {
+        if (!isConnected && _currentState != DisplayState.EMERGENCY && !_isDoctorUnavailable) {
           _transitionTo(DisplayState.DEGRADED);
         }
       },
     );
 
+    _refreshDoctorSchedule(triggerRebuild: false);
+    _scheduleTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _refreshDoctorSchedule();
+    });
+
     _initFSM();
+  }
+
+  bool get _isDoctorUnavailable =>
+      _doctorScheduleEval?.status == 'ON_LEAVE' || _doctorScheduleEval?.status == 'OFF_HOURS';
+
+  void _syncSocketDiagnostics([DisplayState? stateOverride]) {
+    final activeState = stateOverride ?? _currentState;
+    final doctorStatus = _doctorScheduleEval?.status ?? 'AVAILABLE';
+    String content;
+    if (activeState == DisplayState.EMERGENCY) {
+      content = 'emergency';
+    } else if (activeState == DisplayState.AD_PLAYBACK && !_isCampaignPaused) {
+      content = 'ad';
+    } else if (doctorStatus == 'ON_LEAVE') {
+      content = 'on_leave';
+    } else if (doctorStatus == 'OFF_HOURS') {
+      content = 'off_hours';
+    } else {
+      content = 'queue';
+    }
+    SocketService.updateDiagnostics(
+      content: content,
+      doctorStatus: doctorStatus,
+    );
+  }
+
+  void _refreshDoctorSchedule({bool triggerRebuild = true}) {
+    final correctedUtc = applyClockOffset(DateTime.now().toUtc(), _clockOffsetMs);
+    final nextEval = evaluateDoctorSchedule(_config?.settings['doctor'], nowUtc: correctedUtc);
+    final statusChanged = _doctorScheduleEval?.status != nextEval.status ||
+        _doctorScheduleEval?.message != nextEval.message ||
+        _doctorScheduleEval?.title != nextEval.title ||
+        _doctorScheduleEval?.timing != nextEval.timing ||
+        _doctorScheduleEval?.showTiming != nextEval.showTiming;
+
+    final wasUnavailable = _wasDoctorUnavailable;
+    final isNowUnavailable = nextEval.status == 'ON_LEAVE' || nextEval.status == 'OFF_HOURS';
+
+    _doctorScheduleEval = nextEval;
+    _wasDoctorUnavailable = isNowUnavailable;
+    _queueMonitor.setPaused(isNowUnavailable);
+
+    if (wasUnavailable && !isNowUnavailable) {
+      _queueMonitor.notifyQueueUpdated();
+      if (_currentState == DisplayState.DEGRADED || _currentState == DisplayState.RECOVERING) {
+        _transitionTo(DisplayState.QUEUE);
+      }
+      if (!kIsWeb && _webViewController != null) {
+        _webViewController!.reload().catchError((_) {});
+      }
+    }
+
+    _syncSocketDiagnostics();
+    _checkNightlySoftRestart(correctedUtc);
+    if (triggerRebuild && statusChanged && mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _checkNightlySoftRestart(DateTime correctedUtc) async {
+    if (_isNightlyRestarting) return;
+    final settings = _config?.settings;
+    if (settings == null || settings['nightlyRestartEnabled'] != true) return;
+    final targetTime = (settings['nightlyRestartTime']?.toString() ?? '').trim();
+    if (targetTime.isEmpty) return;
+
+    final istNow = correctedUtc.toUtc().add(const Duration(hours: 5, minutes: 30));
+    final istDateStr =
+        '${istNow.year.toString().padLeft(4, '0')}-${istNow.month.toString().padLeft(2, '0')}-${istNow.day.toString().padLeft(2, '0')}';
+    final istHHmm =
+        '${istNow.hour.toString().padLeft(2, '0')}:${istNow.minute.toString().padLeft(2, '0')}';
+
+    if (istHHmm != targetTime) return;
+
+    final lastRestartDate = await StorageService.getLastNightlyRestartDate();
+    if (lastRestartDate == istDateStr) return;
+
+    await StorageService.saveLastNightlyRestartDate(istDateStr);
+    await _performNightlySoftRestart();
+  }
+
+  Future<void> _performNightlySoftRestart() async {
+    if (_isNightlyRestarting || !mounted) return;
+    _isNightlyRestarting = true;
+    debugPrint('[Nightly Restart] Performing scheduled player soft restart (preserving pairing)...');
+    try {
+      _itemTimer?.cancel();
+      _videoController?.pause();
+      _videoController?.dispose();
+      _videoController = null;
+      _currentIndex = 0;
+      if (!kIsWeb && _webViewController != null) {
+        await _webViewController!.reload().catchError((_) {});
+      }
+      await _reconcileAuthoritativeState();
+    } finally {
+      _isNightlyRestarting = false;
+    }
+  }
+
+  Future<void> _applyKioskPolicy(bool locked) async {
+    if (_isKioskLocked != locked && mounted) {
+      setState(() {
+        _isKioskLocked = locked;
+      });
+    } else {
+      _isKioskLocked = locked;
+    }
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        locked ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    } catch (_) {}
+    try {
+      await WakelockPlus.toggle(enable: locked);
+    } catch (_) {}
+    await KioskChannel.setKeepScreenOn(locked);
+  }
+
+  void _handleStaffExitTap() {
+    final now = DateTime.now();
+    if (_staffExitFirstTapAt == null || now.difference(_staffExitFirstTapAt!).inSeconds > 3) {
+      _staffExitFirstTapAt = now;
+      _staffExitTapCount = 1;
+    } else {
+      _staffExitTapCount++;
+    }
+    if (_staffExitTapCount >= 5) {
+      _staffExitTapCount = 0;
+      _staffExitFirstTapAt = null;
+      if (!mounted) return;
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Exit Kiosk Display?'),
+          content: const Text('This returns the TV to the Android launcher while keeping pairing credentials saved.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                KioskChannel.minimizeApp();
+              },
+              child: const Text('Exit to TV Home'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   @override
@@ -111,6 +280,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _itemTimer?.cancel();
     _snapshotTimer?.cancel();
     _emergencyAutoDismissTimer?.cancel();
+    _scheduleTimer?.cancel();
     _videoController?.dispose();
     _pulseController.dispose();
     _queueMonitor.dispose();
@@ -133,15 +303,13 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       _currentState = newState;
     });
 
-    SocketService.updateDiagnostics(
-      content: newState == DisplayState.AD_PLAYBACK
-          ? 'ad'
-          : (newState == DisplayState.EMERGENCY ? 'emergency' : 'queue'),
-    );
+    _syncSocketDiagnostics(newState);
   }
 
   Future<void> _initFSM() async {
     _transitionTo(DisplayState.BOOT);
+    _clockOffsetMs = await StorageService.getClockOffsetMs();
+    _refreshDoctorSchedule(triggerRebuild: false);
     _serverBaseUrl = await ApiService.getBaseUrl();
 
     // STAGE 2: AUTHENTICATING
@@ -171,7 +339,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     );
 
     if (result != null && result.config != null) {
-      _applyResolvedConfig(result.config!);
+      _applyResolvedConfig(result.config!, fromServer: true);
 
       // Process any active targeted emergency
       if (result.activeEmergency != null) {
@@ -193,7 +361,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       // Fallback to cached configuration
       _config ??= await StorageService.getCachedConfig();
       if (_config != null) {
-        _applyResolvedConfig(_config!);
+        _applyResolvedConfig(_config!, fromServer: false);
       }
     }
 
@@ -201,7 +369,12 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _startDisplayLoop();
   }
 
-  void _applyResolvedConfig(ResolvedConfig newConfig) {
+  void _applyResolvedConfig(ResolvedConfig newConfig, {bool fromServer = true}) {
+    if (fromServer && newConfig.serverTime != null) {
+      _clockOffsetMs = computeClockOffsetMs(newConfig.serverTime);
+      StorageService.saveClockOffsetMs(_clockOffsetMs);
+    }
+
     final queueUrlChanged = _loadedQueueUrl != newConfig.queueUrl;
     _config = newConfig;
     if (_currentIndex >= newConfig.playlist.length) {
@@ -210,10 +383,17 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _isCampaignPaused = newConfig.settings['isPaused'] == true;
     _isPowerOff = newConfig.settings['powerState'] == 'off';
     _queueMonitor.updateThreshold(newConfig.staleThresholdSeconds);
+    _refreshDoctorSchedule(triggerRebuild: false);
+    _applyKioskPolicy(newConfig.settings['kioskLock'] != false);
+
+    final dynamic rawHeartbeat = newConfig.settings['heartbeatSeconds'];
+    final int? parsedHeartbeat =
+        rawHeartbeat is int ? rawHeartbeat : int.tryParse(rawHeartbeat?.toString() ?? '');
 
     SocketService.updateDiagnostics(
       appliedVersion: newConfig.configVersion,
       manifestVersion: newConfig.mediaManifestVersion,
+      heartbeatSeconds: parsedHeartbeat,
     );
 
     if (queueUrlChanged || _webViewController == null) {
@@ -224,6 +404,8 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     final emergency = newConfig.settings['emergencyAnnouncement'];
     if (emergency is Map) {
       _applyEmergency(Map<String, dynamic>.from(emergency));
+    } else if (_currentState == DisplayState.EMERGENCY) {
+      _clearEmergency();
     }
   }
 
@@ -282,6 +464,17 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   }
 
   void _handleQueueStale() {
+    if (_isDoctorUnavailable || _currentState == DisplayState.EMERGENCY) {
+      return;
+    }
+    final cooldownSec = (_config?.staleThresholdSeconds ?? 180).clamp(60, 1200);
+    if (_lastRecoveryReloadAt != null &&
+        DateTime.now().difference(_lastRecoveryReloadAt!).inSeconds < cooldownSec) {
+      return;
+    }
+    _lastRecoveryReloadAt = DateTime.now();
+    _queueMonitor.notifyQueueUpdated();
+
     debugPrint('[QueueMonitor] Stale queue detected! Attempting recovery reload...');
     _transitionTo(DisplayState.RECOVERING);
 
@@ -290,7 +483,9 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
         _queueMonitor.notifyQueueUpdated();
         _transitionTo(DisplayState.QUEUE);
       }).catchError((_) {
-        _transitionTo(DisplayState.DEGRADED);
+        if (!_isDoctorUnavailable) {
+          _transitionTo(DisplayState.DEGRADED);
+        }
       });
     }
   }
@@ -299,7 +494,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     SocketService.onConfigUpdate = (config) {
       if (mounted) {
         setState(() {
-          _applyResolvedConfig(config);
+          _applyResolvedConfig(config, fromServer: true);
         });
         _startDisplayLoop();
       }
@@ -470,16 +665,17 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _emergencyAutoDismissTimer = null;
 
     if (announcement != null && announcement['active'] != false) {
+      _config?.settings['emergencyAnnouncement'] = announcement;
       final bool isNew = _currentState != DisplayState.EMERGENCY;
       _transitionTo(DisplayState.EMERGENCY);
       
       if (isNew) {
-        if (announcement['playBeep'] == true) {
+        final bool soundEnabled = _config?.settings['emergencySoundEnabled'] != false;
+        if (soundEnabled && announcement['playBeep'] == true) {
           SystemSound.play(SystemSoundType.alert);
-          // Play a louder beep via audio player if possible, using a public short beep url
-          _audioPlayer.play(UrlSource('https://www.soundjay.com/buttons/sounds/beep-01a.mp3'));
+          _audioPlayer.play(AssetSource('audio/emergency_beep.wav')).catchError((_) {});
         }
-        if (announcement['useTts'] == true) {
+        if (soundEnabled && announcement['useTts'] == true) {
           final String msg = announcement['message'] ?? '';
           _flutterTts.setVolume(1.0);
           _flutterTts.setSpeechRate(0.5);
@@ -504,6 +700,8 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
   void _clearEmergency() {
     _flutterTts.stop();
+    _audioPlayer.stop().catchError((_) {});
+    _config?.settings['emergencyAnnouncement'] = null;
     if (_currentState == DisplayState.EMERGENCY) {
       _transitionTo(DisplayState.QUEUE);
       _startDisplayLoop();
@@ -623,38 +821,60 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
     final emergency = _config?.settings['emergencyAnnouncement'];
     final bool isEmergencyActive = _currentState == DisplayState.EMERGENCY && emergency != null;
+    final bool isAdActive = _currentState == DisplayState.AD_PLAYBACK && !_isCampaignPaused;
+    final bool showDoctorOverlay = !isEmergencyActive && !isAdActive && _isDoctorUnavailable && _doctorScheduleEval != null;
 
     final int rotationDegrees = _config?.settings['rotation'] ?? 0;
     final int quarterTurns = rotationDegrees ~/ 90;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B1329),
-      body: RotatedBox(
-        quarterTurns: quarterTurns,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // LAYER 1: Doctor OPD Live Queue (WebView)
-            if (!kIsWeb && _webViewController != null)
-              WebViewWidget(controller: _webViewController!)
-            else
-              _buildQueuePlaceholder(),
+    return PopScope(
+      canPop: !_isKioskLocked,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0B1329),
+        body: RotatedBox(
+          quarterTurns: quarterTurns,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // LAYER 1: Doctor OPD Live Queue (WebView)
+              if (!kIsWeb && _webViewController != null)
+                WebViewWidget(controller: _webViewController!)
+              else
+                _buildQueuePlaceholder(),
 
-            // LAYER 2: Scheduled Campaign Ad (Video / Poster Overlay)
-            if (_currentState == DisplayState.AD_PLAYBACK && !_isCampaignPaused)
-              _buildAdOverlay(currentItem, mediaUrl),
+              // LAYER 2: Scheduled Campaign Ad (Video / Poster Overlay — keeps normal rotation)
+              if (isAdActive)
+                _buildAdOverlay(currentItem, mediaUrl),
 
-            // LAYER 3: Emergency Broadcast Override
-            if (isEmergencyActive)
-              _buildEmergencyOverlay(emergency),
+              // LAYER 2.5: Branded Doctor On-Leave / Off-Hours Overlay (replaces ONLY the queue)
+              if (showDoctorOverlay)
+                _buildOffHoursOverlay(_doctorScheduleEval!),
 
-            // LAYER 4: State Diagnostics Pill (Only in Degraded / Recovering state)
-            if (_currentState == DisplayState.RECOVERING || _currentState == DisplayState.DEGRADED)
-              _buildStatusPill(),
-              
-            if (_isPowerOff)
-              Container(color: Colors.black),
-          ],
+              // LAYER 3: Emergency Broadcast Override
+              if (isEmergencyActive)
+                _buildEmergencyOverlay(emergency),
+
+              // LAYER 4: State Diagnostics Pill (Only when doctor is available)
+              if ((_currentState == DisplayState.RECOVERING || _currentState == DisplayState.DEGRADED) && !_isDoctorUnavailable)
+                _buildStatusPill(),
+
+              // Staff exit hotspot (5 taps in top-left corner within 3s)
+              Positioned(
+                top: 0,
+                left: 0,
+                width: 80,
+                height: 80,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: _handleStaffExitTap,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+
+              if (_isPowerOff)
+                Container(color: Colors.black),
+            ],
+          ),
         ),
       ),
     );
@@ -662,21 +882,39 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
   Widget _buildQueuePlaceholder() {
     return Container(
-      color: const Color(0xFF0B1329),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0B1329), Color(0xFF1F1233)],
+        ),
+      ),
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.tv, size: 72, color: Color(0xFF6B3A8A)),
-            const SizedBox(height: 16),
+            const Icon(Icons.tv, size: 72, color: Color(0xFF9D6BBA)),
+            const SizedBox(height: 18),
             Text(
               _config?.screenName ?? 'JJM Hospital Queue Display',
+              textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 28, color: Colors.white, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Doctor OPD Queue: ${_config?.queueUrl ?? "Connecting..."}',
-              style: const TextStyle(fontSize: 16, color: Colors.white70),
+            const SizedBox(height: 10),
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFC084FC)),
+                ),
+                SizedBox(width: 10),
+                Text(
+                  'Connecting to live OPD queue...',
+                  style: TextStyle(fontSize: 16, color: Colors.white70),
+                ),
+              ],
             ),
           ],
         ),
@@ -741,10 +979,205 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     );
   }
 
+  Widget _buildOffHoursOverlay(DoctorScheduleEvaluation eval) {
+    final doctorMap = _config?.settings['doctor'];
+    final doctorName = (doctorMap is Map ? doctorMap['name']?.toString() : null)?.trim() ?? '';
+    final deptName = _config?.departmentName ?? 'Department';
+    final badgeText = doctorName.isNotEmpty ? '$deptName • $doctorName' : deptName;
+    final hospitalName = (_config?.settings['hospitalName']?.toString() ?? '').trim().isNotEmpty
+        ? _config!.settings['hospitalName'].toString().trim().toUpperCase()
+        : 'JJM HOSPITAL';
+    final hospitalBranch = (_config?.settings['hospitalBranch']?.toString() ?? '').trim();
+    final supportPhone = (_config?.settings['supportPhone']?.toString() ?? '').trim();
+    final subBrand = [
+      if (hospitalBranch.isNotEmpty) hospitalBranch,
+      if (supportPhone.isNotEmpty) 'Helpline: $supportPhone',
+    ].join(' • ');
+    final showTimingBlock =
+        (eval.status == 'OFF_HOURS' || (eval.status == 'ON_LEAVE' && eval.showTiming)) && eval.timing.isNotEmpty;
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF1E102E),
+            Color(0xFF4A2368),
+            Color(0xFF6B3A8A),
+          ],
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double outerPadding = constraints.maxHeight < 600 ? 16 : 28;
+          final double cardWidth = (constraints.maxWidth - outerPadding * 2).clamp(260.0, 920.0);
+
+          return Center(
+            child: Padding(
+              padding: EdgeInsets.all(outerPadding),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.center,
+                child: Container(
+                  width: cardWidth,
+                  padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 34),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F081A).withOpacity(0.48),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.white.withOpacity(0.18), width: 1.5),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        hospitalName,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.5,
+                          color: Color(0xFFD8B4FE),
+                        ),
+                      ),
+                      if (subBrand.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          subBrand,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xFFC4B5FD),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFC084FC).withOpacity(0.2),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0xFFC084FC).withOpacity(0.4)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.schedule_rounded, size: 20, color: Color(0xFFE9D5FF)),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                badgeText,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFE9D5FF),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        eval.title,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 38,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          height: 1.2,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        eval.message,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w500,
+                          color: Color(0xFFF3E8FF),
+                          height: 1.5,
+                        ),
+                      ),
+                      if (showTimingBlock) ...[
+                        const SizedBox(height: 24),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.white.withOpacity(0.22)),
+                          ),
+                          child: Column(
+                            children: [
+                              const Text(
+                                'REGULAR VISITING HOURS',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.1,
+                                  color: Color(0xFFD8B4FE),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                eval.timing,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (eval.status == 'OFF_HOURS') ...[
+                        const SizedBox(height: 22),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.only(top: 16),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(color: Colors.white.withOpacity(0.16)),
+                            ),
+                          ),
+                          child: Text(
+                            'Next Visit: ${eval.next}',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFD8B4FE),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildEmergencyOverlay(Map<String, dynamic> emergency) {
     final title = emergency['title'] ?? 'EMERGENCY ANNOUNCEMENT';
     final message = emergency['message'] ?? '';
     final severity = emergency['severity'] ?? 'critical';
+    final hospitalName = (_config?.settings['hospitalName']?.toString() ?? '').trim().isNotEmpty
+        ? _config!.settings['hospitalName'].toString().trim().toUpperCase()
+        : 'JJM HOSPITAL';
+    final hospitalBranch = (_config?.settings['hospitalBranch']?.toString() ?? '').trim();
+    final supportPhone = (_config?.settings['supportPhone']?.toString() ?? '').trim();
+    final hospitalBanner = hospitalBranch.isNotEmpty ? '$hospitalName • $hospitalBranch' : hospitalName;
 
     final Color alertColor = severity == 'warning' ? const Color(0xFFD97706) : const Color(0xFFDC2626);
 
@@ -762,6 +1195,17 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
+                  Text(
+                    hospitalBanner,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.4,
+                      color: Colors.white70,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   const Icon(Icons.warning_amber_rounded, size: 100, color: Colors.white),
                   const SizedBox(height: 24),
                   Text(
@@ -784,6 +1228,24 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (supportPhone.isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Emergency Helpline: $supportPhone',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -4,6 +4,7 @@ class QueueMonitor {
   DateTime _lastUpdate = DateTime.now();
   int staleThresholdSeconds;
   bool _isConnected = true;
+  bool _isPaused = false;
   Timer? _freshnessTimer;
   Function()? onStaleDetected;
   Function(bool isConnected)? onConnectionChanged;
@@ -18,8 +19,10 @@ class QueueMonitor {
 
   DateTime get lastUpdate => _lastUpdate;
   bool get isConnected => _isConnected;
+  bool get isPaused => _isPaused;
 
   bool get isStale {
+    if (_isPaused) return false;
     final diff = DateTime.now().difference(_lastUpdate).inSeconds;
     return diff > staleThresholdSeconds;
   }
@@ -28,12 +31,23 @@ class QueueMonitor {
     return DateTime.now().difference(_lastUpdate).inSeconds;
   }
 
+  void setPaused(bool paused) {
+    if (_isPaused == paused) return;
+    _isPaused = paused;
+    if (!paused) {
+      // Reset freshness window when resuming so we don't fire stale immediately
+      _lastUpdate = DateTime.now();
+      _setConnected(true);
+    }
+  }
+
   void notifyQueueUpdated() {
     _lastUpdate = DateTime.now();
     _setConnected(true);
   }
 
   void notifyConnectionError() {
+    if (_isPaused) return;
     _setConnected(false);
   }
 
@@ -53,7 +67,7 @@ class QueueMonitor {
   void startMonitoring() {
     _freshnessTimer?.cancel();
     _freshnessTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (isStale) {
+      if (!_isPaused && isStale) {
         onStaleDetected?.call();
       }
     });

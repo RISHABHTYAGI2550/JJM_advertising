@@ -5,10 +5,17 @@ import { mediaRepo } from '../db/repositories/mediaRepository';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
 import { resolverService } from '../services/resolverService';
 import { healthMonitor } from '../services/healthMonitor';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 import { io } from '../server';
 import { ReconciliationResponse } from '../types';
 
 const router = Router();
+
+// Public non-secret settings for TV pairing and display players
+router.get('/settings', (req: Request, res: Response) => {
+  const settings = settingsRepo.getSettings();
+  return res.json({ success: true, settings });
+});
 
 // Resolved display configuration for a screen
 router.get('/:screenId/config', (req: Request, res: Response) => {
@@ -72,6 +79,7 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
   const { screenId } = req.params;
   const {
     currentContent,
+    doctorStatus,
     playerVersion,
     appliedConfigVersion,
     mediaManifestVersion,
@@ -94,13 +102,21 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
     hasMediaError,
   });
 
+  const mergedMetadata = {
+    ...(typeof screen.deviceMetadata === 'string'
+      ? JSON.parse(screen.deviceMetadata || '{}')
+      : screen.deviceMetadata || {}),
+    ...(deviceMetadata || {}),
+    ...(doctorStatus ? { doctorStatus } : {}),
+  };
+
   const updatedScreen = screenRepo.recordHeartbeat(screenId, {
     appliedConfigVersion: appliedConfigVersion !== undefined ? Number(appliedConfigVersion) : undefined,
     mediaManifestVersion: mediaManifestVersion !== undefined ? Number(mediaManifestVersion) : undefined,
     currentContent: currentContent || 'queue',
     playerVersion: playerVersion || '1.0.0',
     healthStatus,
-    deviceMetadata,
+    deviceMetadata: mergedMetadata,
   });
 
   if (io) {
@@ -111,6 +127,7 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
       appliedConfigVersion: updatedScreen?.appliedConfigVersion,
       targetConfigVersion: updatedScreen?.targetConfigVersion,
       currentContent,
+      doctorStatus,
     });
   }
 

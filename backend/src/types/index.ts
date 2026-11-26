@@ -33,14 +33,60 @@ export type CommandStatus =
   | 'TIMEOUT'
   | 'EXPIRED';
 
+export interface VisitingSlot {
+  start: string; // HH:mm (24h)
+  end: string;   // HH:mm (24h)
+}
+
+export type DoctorScheduleStatus = 'ON_LEAVE' | 'OFF_HOURS' | 'AVAILABLE';
+
+export interface DoctorScheduleEvaluation {
+  status: DoctorScheduleStatus;
+  title: string;
+  message: string;
+  timing: string;
+  next: string;
+  showTiming: boolean;
+}
+
+export interface DoctorDisplaySettings extends DoctorScheduleEvaluation {
+  name: string;
+  departmentName: string;
+  scheduleEnabled: boolean;
+  visitingDays: number[];
+  visitingSlots: VisitingSlot[];
+  offHoursTitle: string;
+  offHoursMessage: string;
+  leaveEnabled: boolean;
+  leaveFrom: string | null;
+  leaveTill: string | null;
+  leaveTitle: string;
+  leaveMessage: string;
+  leaveShowTiming: boolean;
+  leaveTimingText: string;
+}
+
 export interface Department {
   id: string;
   name: string;
   code: string;
   floor: string;
+  doctorName: string;
   description: string;
   defaultQueueUrl: string;
   defaultPlaylistId?: string;
+  scheduleEnabled: boolean;
+  visitingDays: number[];
+  visitingSlots: VisitingSlot[];
+  offHoursTitle: string;
+  offHoursMessage: string;
+  leaveEnabled: boolean;
+  leaveFrom: string | null;
+  leaveTill: string | null;
+  leaveTitle: string;
+  leaveMessage: string;
+  leaveShowTiming: boolean;
+  leaveTimingText: string;
   status: 'active' | 'inactive';
   createdAt: string;
 }
@@ -205,6 +251,20 @@ export interface EmergencyAnnouncement {
   clearedAt?: string | null;
 }
 
+export interface AppSettings {
+  hospitalName: string;
+  hospitalBranch: string;
+  supportPhone: string;
+  timezone: 'Asia/Kolkata';
+  defaultAdDuration: number;
+  heartbeatIntervalSeconds: number;
+  staleThresholdSeconds: number;
+  nightlyRestartEnabled: boolean;
+  nightlyRestartTime: string;
+  kioskLock: boolean;
+  emergencySoundEnabled: boolean;
+}
+
 export interface AuditLog {
   id: string;
   action: string;
@@ -224,6 +284,7 @@ export interface ResolvedDisplayConfig {
   staleThresholdSeconds: number;
   configVersion: number;
   mediaManifestVersion: number;
+  serverTime: string;
   activeCampaign: {
     id: string;
     name: string;
@@ -241,6 +302,15 @@ export interface ResolvedDisplayConfig {
     powerState?: 'on' | 'off';
     rotation?: number;
     emergencyAnnouncement?: EmergencyAnnouncement | null;
+    doctor: DoctorDisplaySettings;
+    hospitalName: string;
+    hospitalBranch: string;
+    supportPhone: string;
+    defaultAdDuration: number;
+    nightlyRestartEnabled: boolean;
+    nightlyRestartTime: string;
+    kioskLock: boolean;
+    emergencySoundEnabled: boolean;
   };
 }
 

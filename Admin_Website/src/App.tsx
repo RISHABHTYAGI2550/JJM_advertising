@@ -18,8 +18,8 @@ import { PublicDisplayView } from './pages/PublicDisplayView';
 import { PairScreenModal } from './components/PairScreenModal';
 import { ScreenDetailModal } from './components/ScreenDetailModal';
 import { OneClickGlobalModal } from './components/OneClickGlobalModal';
-import { Screen, Department, MediaItem, Playlist, Campaign, AuditLog } from './types';
-import { api, clearAdminToken } from './services/api';
+import { Screen, Department, MediaItem, Playlist, Campaign, AuditLog, AppSettings } from './types';
+import { api, clearAdminToken, getAdminToken } from './services/api';
 import { getSocket, disconnectSocket } from './services/socket';
 
 export const App: React.FC = () => {
@@ -35,10 +35,10 @@ export const App: React.FC = () => {
     return params.get('display');
   });
 
-  // Authentication check: Authorized with ID JJMads@Vibesoft.in & Pass JJM@#ads & PIN 935989
+  // Verify an admin session token exists before showing the dashboard
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
-      return !!localStorage.getItem('jjm_auth_user');
+      return !!getAdminToken();
     } catch {
       return false;
     }
@@ -51,6 +51,7 @@ export const App: React.FC = () => {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [hasActiveEmergency, setHasActiveEmergency] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
 
@@ -74,7 +75,7 @@ export const App: React.FC = () => {
   // Fetch all initial data
   const fetchData = async () => {
     try {
-      const [screensRes, deptsRes, mediaRes, plRes, campRes, auditRes, emRes] = await Promise.all([
+      const [screensRes, deptsRes, mediaRes, plRes, campRes, auditRes, emRes, settingsRes] = await Promise.all([
         api.get('/screens'),
         api.get('/departments'),
         api.get('/media'),
@@ -82,6 +83,7 @@ export const App: React.FC = () => {
         api.get('/campaigns'),
         api.get('/audit-logs'),
         api.get('/emergency').catch(() => ({ data: { success: false } })),
+        api.get('/settings').catch(() => ({ data: { success: false } })),
       ]);
 
       if (screensRes.data.success) setScreens(screensRes.data.screens);
@@ -90,6 +92,9 @@ export const App: React.FC = () => {
       if (plRes.data.success) setPlaylists(plRes.data.playlists);
       if (campRes.data.success) setCampaigns(campRes.data.campaigns);
       if (auditRes.data.success) setAuditLogs(auditRes.data.logs);
+      if (settingsRes.data?.success && settingsRes.data.settings) {
+        setAppSettings(settingsRes.data.settings);
+      }
       if (emRes.data?.success && emRes.data.announcement?.isActive) {
         setHasActiveEmergency(true);
       } else {
@@ -245,6 +250,8 @@ export const App: React.FC = () => {
         onlineScreensCount={onlineScreensCount}
         totalScreensCount={screens.length}
         hasActiveEmergency={hasActiveEmergency}
+        hospitalName={appSettings?.hospitalName}
+        hospitalBranch={appSettings?.hospitalBranch}
         onLogout={handleLogout}
         isMobileOpen={isMobileOpen}
         onCloseMobile={() => setIsMobileOpen(false)}
@@ -314,11 +321,20 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'departments' && (
-            <DepartmentsPage departments={departments} onRefresh={fetchData} />
+            <DepartmentsPage
+              departments={departments}
+              screens={screens}
+              playlists={playlists}
+              onRefresh={fetchData}
+            />
           )}
 
           {activeTab === 'media' && (
-            <MediaLibraryPage media={media} onRefresh={fetchData} />
+            <MediaLibraryPage
+              media={media}
+              defaultAdDuration={appSettings?.defaultAdDuration}
+              onRefresh={fetchData}
+            />
           )}
 
           {activeTab === 'playlists' && (
@@ -332,6 +348,7 @@ export const App: React.FC = () => {
               departments={departments}
               screens={screens}
               playlists={playlists}
+              defaultAdDuration={appSettings?.defaultAdDuration}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
               onRefresh={fetchData}
             />
@@ -339,7 +356,7 @@ export const App: React.FC = () => {
 
           {activeTab === 'audit' && <AuditLogsPage logs={auditLogs} />}
 
-          {activeTab === 'settings' && <SettingsPage />}
+          {activeTab === 'settings' && <SettingsPage onSettingsUpdated={fetchData} />}
         </main>
       </div>
 

@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { pairingRepo, auditRepo } from '../db/repositories/miscRepositories';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { deviceRepo } from '../db/repositories/deviceRepository';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 import { PairingSession, Screen } from '../types';
 
 export class PairingService {
@@ -67,6 +68,7 @@ export class PairingService {
     });
 
     // 2. Link device to logical screen slot without duplicating screens
+    const defaultStaleThreshold = settingsRepo.getSettings().staleThresholdSeconds;
     let screen = screenRepo.getById(screenId);
     if (screen) {
       screen = screenRepo.update(screenId, {
@@ -75,7 +77,7 @@ export class PairingService {
         deviceId,
         location: data.location,
         queueUrl: data.queueUrl,
-        staleThresholdSeconds: data.staleThresholdSeconds || screen.staleThresholdSeconds || 180,
+        staleThresholdSeconds: data.staleThresholdSeconds || screen.staleThresholdSeconds || defaultStaleThreshold,
         deviceToken,
         connectionStatus: 'online',
         healthStatus: 'ONLINE',
@@ -92,7 +94,7 @@ export class PairingService {
         deviceId,
         location: data.location,
         queueUrl: data.queueUrl,
-        staleThresholdSeconds: data.staleThresholdSeconds || 180,
+        staleThresholdSeconds: data.staleThresholdSeconds || defaultStaleThreshold,
         targetConfigVersion: 1,
         appliedConfigVersion: 0,
         mediaManifestVersion: 1,

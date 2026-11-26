@@ -10,6 +10,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { Screen, Department, Campaign, Playlist, MediaItem } from '../types';
+import { formatScreenContentLabel } from '../utils/visitingHours';
 import { api, getBackendBaseUrl } from '../services/api';
 
 interface LiveFeedsProps {
@@ -271,7 +272,7 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
                   }}
                 >
                   <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    Content: <span style={{ fontWeight: 600, color: 'var(--text-main)', textTransform: 'capitalize' }}>{screen.currentContent === 'queue' ? 'Queue Display' : screen.currentContent || 'Queue'}</span>
+                    Content: <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{formatScreenContentLabel(screen.currentContent)}</span>
                   </div>
 
                   <div style={{ display: 'flex', gap: '4px' }}>

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Tv, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Department } from '../types';
 import { api } from '../services/api';
+import { hasQueueUrlMismatch } from '../utils/visitingHours';
 
 interface PairScreenModalProps {
   isOpen: boolean;
@@ -26,6 +27,9 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const selectedDept = departments.find((d) => d.id === departmentId);
+  const hasUrlMismatch = hasQueueUrlMismatch(queueUrl, selectedDept?.defaultQueueUrl);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,6 +195,39 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
                 placeholder="https://hms.jjmhospitalkashipur.com/qd/DOC038"
                 required
               />
+              {hasUrlMismatch && selectedDept && (
+                <div
+                  style={{
+                    marginTop: '8px',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    backgroundColor: 'var(--warning-subtle)',
+                    border: '1px solid #FCDFA7',
+                    color: '#92400E',
+                    fontSize: '12px',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                    <AlertCircle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <span>
+                      Queue URL differs from <strong>{selectedDept.name}</strong>&apos;s default URL. Visiting hours
+                      belong to the department, so this URL may belong to a different doctor.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setQueueUrl(selectedDept.defaultQueueUrl)}
+                    style={{ flexShrink: 0, fontSize: '11px', padding: '4px 8px' }}
+                  >
+                    Use Dept URL
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Feedback Notifications */}

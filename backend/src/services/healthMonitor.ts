@@ -1,10 +1,16 @@
 import { screenRepo } from '../db/repositories/screenRepository';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 import { io } from '../server';
 import { HealthStatus, Screen } from '../types';
 import { Logger } from './logger';
 
 export class HealthMonitor {
+  private getOfflineThresholdSeconds(): number {
+    const interval = settingsRepo.getSettings().heartbeatIntervalSeconds;
+    return Math.max(60, 3 * interval);
+  }
+
   /**
    * Evaluates the multi-dimensional health status of a screen.
    */
@@ -15,13 +21,14 @@ export class HealthMonitor {
     hasMediaError?: boolean;
   }): HealthStatus {
     const now = Date.now();
+    const offlineThresholdSec = this.getOfflineThresholdSeconds();
 
     // 1. Check Offline
     if (!screen.lastHeartbeat) {
       return 'OFFLINE';
     }
     const diffSec = (now - new Date(screen.lastHeartbeat).getTime()) / 1000;
-    if (diffSec > 60) {
+    if (diffSec > offlineThresholdSec) {
       return 'OFFLINE';
     }
 
@@ -59,6 +66,7 @@ export class HealthMonitor {
   public runWatchdog(): void {
     const screens = screenRepo.getAll();
     const now = Date.now();
+    const offlineThresholdSec = this.getOfflineThresholdSeconds();
 
     for (const screen of screens) {
       let isChanged = false;
@@ -66,7 +74,7 @@ export class HealthMonitor {
 
       if (screen.lastHeartbeat) {
         const diffSec = (now - new Date(screen.lastHeartbeat).getTime()) / 1000;
-        if (diffSec > 60 && screen.connectionStatus === 'online') {
+        if (diffSec > offlineThresholdSec && screen.connectionStatus === 'online') {
           screenRepo.update(screen.id, {
             connectionStatus: 'offline',
             healthStatus: 'OFFLINE',

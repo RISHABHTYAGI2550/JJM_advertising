@@ -23,6 +23,8 @@ interface SidebarProps {
   onlineScreensCount: number;
   totalScreensCount: number;
   hasActiveEmergency?: boolean;
+  hospitalName?: string;
+  hospitalBranch?: string;
   onLogout?: () => void;
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -34,6 +36,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onlineScreensCount,
   totalScreensCount,
   hasActiveEmergency,
+  hospitalName,
+  hospitalBranch,
   onLogout,
   isMobileOpen,
   onCloseMobile,
@@ -132,9 +136,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   color: 'var(--dark)',
                   letterSpacing: '0.02em',
                   lineHeight: 1.2,
+                  textTransform: 'uppercase',
                 }}
               >
-                JJM HOSPITAL
+                {hospitalName || 'JJM Hospital'}
               </div>
               <div
                 style={{
@@ -142,9 +147,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   fontWeight: 600,
                   color: 'var(--primary)',
                   letterSpacing: '0.04em',
+                  textTransform: 'uppercase',
                 }}
               >
-                KASHIPUR • SIGNAGE
+                {hospitalBranch ? `${hospitalBranch} • SIGNAGE` : 'KASHIPUR • SIGNAGE'}
               </div>
             </div>
           </div>

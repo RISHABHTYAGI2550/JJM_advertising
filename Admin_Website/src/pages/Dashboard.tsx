@@ -16,6 +16,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { Screen, Department, MediaItem, Campaign } from '../types';
+import { formatScreenContentLabel } from '../utils/visitingHours';
 import { api } from '../services/api';
 
 interface DashboardProps {
@@ -43,6 +44,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const onlineCount = screens.filter((s) => s.connectionStatus === 'online').length;
   const offlineCount = screens.length - onlineCount;
+  const staleScreens = screens.filter((s) => s.healthStatus === 'QUEUE_STALE');
   const activeCampaignsCount = campaigns.filter((c) => c.status === 'active').length;
 
   // Broadcast state
@@ -508,20 +510,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             {/* Status Item 2: Doctor Queue Integration */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', gap: '10px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Clock size={16} color="var(--success)" />
+                <Clock size={16} color={staleScreens.length > 0 ? 'var(--warning)' : 'var(--success)'} />
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-main)' }}>
                     Doctor OPD Queue Integration
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                    HMS queue links responding with 0 DOM mutations delayed
+                    {staleScreens.length > 0
+                      ? `Stale queue detected on: ${staleScreens.map((s) => s.name).join(', ')} (quiet clinics with no new patients can also appear unchanged)`
+                      : 'All connected queues active (note: quiet clinics with no new patients appear unchanged)'}
                   </div>
                 </div>
               </div>
-              <span className="badge badge-online">
-                Active
+              <span className={`badge ${staleScreens.length > 0 ? 'badge-warning' : 'badge-online'}`}>
+                {staleScreens.length > 0 ? `${staleScreens.length} Stale` : 'Active'}
               </span>
             </div>
 
@@ -637,10 +641,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         </div>
                       </div>
 
-                      <span className={`badge ${isOnline ? 'badge-online' : 'badge-offline'}`}>
-                        <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />
-                        {isOnline ? 'Online' : 'Offline'}
-                      </span>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                        <span className={`badge ${isOnline ? 'badge-online' : 'badge-offline'}`}>
+                          <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />
+                          {isOnline ? 'Online' : 'Offline'}
+                        </span>
+                        {screen.healthStatus === 'QUEUE_STALE' && (
+                          <span className="badge badge-warning" style={{ fontSize: '10px' }}>
+                            Stale Queue
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {/* Metadata summary */}
@@ -658,8 +669,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     >
                       <div>
                         <span style={{ color: 'var(--text-muted)' }}>Now Showing:</span>
-                        <div style={{ fontWeight: 600, color: 'var(--text-main)', marginTop: '1px', textTransform: 'capitalize' }}>
-                          {screen.currentContent === 'queue' ? 'Queue Display' : screen.currentContent || 'Queue'}
+                        <div style={{ fontWeight: 600, color: 'var(--text-main)', marginTop: '1px' }}>
+                          {formatScreenContentLabel(screen.currentContent)}
                         </div>
                       </div>
 

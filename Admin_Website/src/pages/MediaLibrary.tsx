@@ -18,11 +18,13 @@ import { api, getBackendBaseUrl } from '../services/api';
 
 interface MediaLibraryPageProps {
   media: MediaItem[];
+  defaultAdDuration?: number;
   onRefresh: () => void;
 }
 
 export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
   media,
+  defaultAdDuration = 15,
   onRefresh,
 }) => {
   const [activeFilter, setActiveFilter] = useState<string>('all');
@@ -33,7 +35,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
   // Upload state
   const [title, setTitle] = useState('');
   const [customUrl, setCustomUrl] = useState('');
-  const [duration, setDuration] = useState(15);
+  const [duration, setDuration] = useState(defaultAdDuration);
   const [category, setCategory] = useState('Posters');
   const [file, setFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -114,7 +116,13 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
           </p>
         </div>
 
-        <button className="btn btn-primary" onClick={() => setShowUploadModal(true)}>
+        <button
+          className="btn btn-primary"
+          onClick={() => {
+            setDuration(defaultAdDuration);
+            setShowUploadModal(true);
+          }}
+        >
           <Upload size={15} />
           <span>Upload Media</span>
         </button>

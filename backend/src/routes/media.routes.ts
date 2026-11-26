@@ -5,10 +5,14 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { mediaRepo } from '../db/repositories/mediaRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 
 const router = Router();
 
-const UPLOADS_DIR = path.join(__dirname, '../../uploads/media');
+const BASE_UPLOAD_DIR = process.env.UPLOAD_DIR?.trim()
+  ? path.resolve(path.join(__dirname, '../..'), process.env.UPLOAD_DIR.trim())
+  : path.join(__dirname, '../../uploads');
+const UPLOADS_DIR = path.join(BASE_UPLOAD_DIR, 'media');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
@@ -87,7 +91,7 @@ router.post('/', upload.single('file'), (req: Request, res: Response) => {
     url: mediaUrl,
     sha256Hash,
     fileSize: size,
-    duration: duration ? parseInt(duration, 10) : 15,
+    duration: duration ? parseInt(duration, 10) : settingsRepo.getSettings().defaultAdDuration,
     tags: tags ? (Array.isArray(tags) ? tags : tags.split(',').map((t: string) => t.trim())) : [],
     category: category || 'General',
   });

@@ -1,6 +1,19 @@
 import { Router, Request, Response } from 'express';
 import { departmentRepo } from '../db/repositories/departmentRepository';
+import { screenRepo } from '../db/repositories/screenRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
+import { resolverService } from '../services/resolverService';
+import { io } from '../server';
+import {
+  DEFAULT_LEAVE_MESSAGE,
+  DEFAULT_LEAVE_TITLE,
+  DEFAULT_OFF_HOURS_MESSAGE,
+  DEFAULT_OFF_HOURS_TITLE,
+  getDepartmentLeaveState,
+  validateDepartmentLeave,
+  validateDepartmentSchedule,
+} from '../services/visitingHours';
+import { getSystemNow } from '../utils/testClock';
 
 const router = Router();
 
@@ -18,41 +31,352 @@ router.get('/:id', (req: Request, res: Response) => {
 });
 
 router.post('/', (req: Request, res: Response) => {
-  const { name, code, floor, description, defaultQueueUrl, defaultPlaylistId } = req.body;
-  if (!name || !code) {
-    return res.status(400).json({ success: false, message: 'Name and Code are required' });
-  }
-
-  const department = departmentRepo.create({
+  const {
     name,
     code,
-    floor: floor || 'Ground Floor',
-    description: description || '',
-    defaultQueueUrl: defaultQueueUrl || 'https://hms.jjmhospitalkashipur.com/qd',
+    floor,
+    doctorName,
+    description,
+    defaultQueueUrl,
     defaultPlaylistId,
-    status: 'active',
-  });
+    scheduleEnabled,
+    visitingDays,
+    visitingSlots,
+    offHoursTitle,
+    offHoursMessage,
+    leaveEnabled,
+    leaveFrom,
+    leaveTill,
+    leaveTitle,
+    leaveMessage,
+    leaveShowTiming,
+    leaveTimingText,
+  } = req.body;
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
 
-  auditRepo.log('CREATE_DEPARTMENT', 'Department', department.id, `Created department ${department.name}`);
-  return res.status(201).json({ success: true, department });
+  if (!cleanName || !cleanCode) {
+    return res.status(400).json({ success: false, message: 'Department name and code are required.' });
+  }
+
+  const existing = departmentRepo.getByCode(cleanCode);
+  if (existing) {
+    return res.status(409).json({
+      success: false,
+      message: `Department code "${cleanCode}" already exists.`,
+    });
+  }
+
+  const scheduleCheck = validateDepartmentSchedule({
+    scheduleEnabled,
+    visitingDays,
+    visitingSlots,
+    offHoursTitle,
+    offHoursMessage,
+  });
+  if (!scheduleCheck.valid) {
+    return res.status(400).json({ success: false, message: scheduleCheck.error });
+  }
+
+  const leaveCheck = validateDepartmentLeave(
+    {
+      leaveEnabled,
+      leaveFrom,
+      leaveTill,
+      leaveMessage,
+    },
+    getSystemNow()
+  );
+  if (!leaveCheck.valid) {
+    return res.status(400).json({ success: false, message: leaveCheck.error });
+  }
+
+  try {
+    const department = departmentRepo.create({
+      name: cleanName,
+      code: cleanCode,
+      floor: typeof floor === 'string' && floor.trim() ? floor.trim() : 'Ground Floor',
+      doctorName: typeof doctorName === 'string' ? doctorName.trim() : '',
+      description: typeof description === 'string' ? description.trim() : '',
+      defaultQueueUrl:
+        typeof defaultQueueUrl === 'string' && defaultQueueUrl.trim()
+          ? defaultQueueUrl.trim()
+          : 'https://hms.jjmhospitalkashipur.com/qd',
+      defaultPlaylistId,
+      scheduleEnabled: Boolean(scheduleEnabled),
+      visitingDays: scheduleCheck.normalizedDays,
+      visitingSlots: scheduleCheck.normalizedSlots,
+      offHoursTitle:
+        typeof offHoursTitle === 'string' && offHoursTitle.trim() ? offHoursTitle.trim() : DEFAULT_OFF_HOURS_TITLE,
+      offHoursMessage:
+        typeof offHoursMessage === 'string' && offHoursMessage.trim()
+          ? offHoursMessage.trim()
+          : DEFAULT_OFF_HOURS_MESSAGE,
+      leaveEnabled: Boolean(leaveEnabled),
+      leaveFrom: leaveCheck.leaveFrom,
+      leaveTill: leaveCheck.leaveTill,
+      leaveTitle: typeof leaveTitle === 'string' && leaveTitle.trim() ? leaveTitle.trim() : DEFAULT_LEAVE_TITLE,
+      leaveMessage:
+        typeof leaveMessage === 'string' && leaveMessage.trim() ? leaveMessage.trim() : DEFAULT_LEAVE_MESSAGE,
+      leaveShowTiming: leaveShowTiming !== undefined ? Boolean(leaveShowTiming) : true,
+      leaveTimingText: typeof leaveTimingText === 'string' ? leaveTimingText.trim() : '',
+      status: 'active',
+    });
+
+    auditRepo.log('CREATE_DEPARTMENT', 'Department', department.id, `Created department ${department.name}`);
+    if (department.leaveEnabled) {
+      auditRepo.log(
+        'CREATE_DEPARTMENT_LEAVE',
+        'Department',
+        department.id,
+        `Created doctor leave for ${department.name} (${department.leaveFrom} to ${department.leaveTill})`
+      );
+    }
+    return res.status(201).json({ success: true, department });
+  } catch (err: any) {
+    if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || err?.message?.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({
+        success: false,
+        message: `Department code "${cleanCode}" already exists.`,
+      });
+    }
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to create department.' });
+  }
 });
 
 router.patch('/:id', (req: Request, res: Response) => {
-  const department = departmentRepo.update(req.params.id, req.body);
-  if (!department) {
+  const current = departmentRepo.getById(req.params.id);
+  if (!current) {
     return res.status(404).json({ success: false, message: 'Department not found' });
   }
-  auditRepo.log('UPDATE_DEPARTMENT', 'Department', department.id, `Updated department ${department.name}`);
-  return res.json({ success: true, department });
+
+  const {
+    name,
+    code,
+    floor,
+    doctorName,
+    description,
+    defaultQueueUrl,
+    defaultPlaylistId,
+    scheduleEnabled,
+    visitingDays,
+    visitingSlots,
+    offHoursTitle,
+    offHoursMessage,
+    leaveEnabled,
+    leaveFrom,
+    leaveTill,
+    leaveTitle,
+    leaveMessage,
+    leaveShowTiming,
+    leaveTimingText,
+    status,
+  } = req.body;
+  const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : undefined;
+
+  if (cleanCode !== undefined && !cleanCode) {
+    return res.status(400).json({ success: false, message: 'Department code cannot be empty.' });
+  }
+  if (typeof name === 'string' && !name.trim()) {
+    return res.status(400).json({ success: false, message: 'Department name cannot be empty.' });
+  }
+
+  if (cleanCode) {
+    const existing = departmentRepo.getByCode(cleanCode);
+    if (existing && existing.id !== req.params.id) {
+      return res.status(409).json({
+        success: false,
+        message: `Department code "${cleanCode}" already exists.`,
+      });
+    }
+  }
+
+  const mergedScheduleEnabled = scheduleEnabled !== undefined ? Boolean(scheduleEnabled) : current.scheduleEnabled;
+  const mergedDays = visitingDays !== undefined ? visitingDays : current.visitingDays;
+  const mergedSlots = visitingSlots !== undefined ? visitingSlots : current.visitingSlots;
+  const mergedTitle = offHoursTitle !== undefined ? offHoursTitle : current.offHoursTitle;
+  const mergedMessage = offHoursMessage !== undefined ? offHoursMessage : current.offHoursMessage;
+
+  const scheduleCheck = validateDepartmentSchedule({
+    scheduleEnabled: mergedScheduleEnabled,
+    visitingDays: mergedDays,
+    visitingSlots: mergedSlots,
+    offHoursTitle: mergedTitle,
+    offHoursMessage: mergedMessage,
+  });
+  if (!scheduleCheck.valid) {
+    return res.status(400).json({ success: false, message: scheduleCheck.error });
+  }
+
+  const now = getSystemNow();
+  const previousLeaveState = getDepartmentLeaveState(current, now);
+  const leaveTouched =
+    leaveEnabled !== undefined ||
+    leaveFrom !== undefined ||
+    leaveTill !== undefined ||
+    leaveTitle !== undefined ||
+    leaveMessage !== undefined ||
+    leaveShowTiming !== undefined ||
+    leaveTimingText !== undefined;
+
+  const mergedLeaveEnabled =
+    leaveEnabled !== undefined
+      ? Boolean(leaveEnabled)
+      : previousLeaveState !== 'NONE' && current.leaveEnabled;
+
+  let normalizedLeaveFrom = current.leaveFrom;
+  let normalizedLeaveTill = current.leaveTill;
+  if (leaveTouched) {
+    const leaveCheck = validateDepartmentLeave(
+      {
+        leaveEnabled: mergedLeaveEnabled,
+        leaveFrom: leaveFrom !== undefined ? leaveFrom : current.leaveFrom,
+        leaveTill: leaveTill !== undefined ? leaveTill : current.leaveTill,
+        leaveMessage: leaveMessage !== undefined ? leaveMessage : current.leaveMessage,
+      },
+      now
+    );
+    if (!leaveCheck.valid) {
+      return res.status(400).json({ success: false, message: leaveCheck.error });
+    }
+    normalizedLeaveFrom = mergedLeaveEnabled ? leaveCheck.leaveFrom : null;
+    normalizedLeaveTill = mergedLeaveEnabled ? leaveCheck.leaveTill : null;
+  }
+
+  const updates: Record<string, any> = {
+    scheduleEnabled: mergedScheduleEnabled,
+    visitingDays: scheduleCheck.normalizedDays,
+    visitingSlots: scheduleCheck.normalizedSlots,
+  };
+  if (typeof name === 'string') updates.name = name.trim();
+  if (cleanCode !== undefined) updates.code = cleanCode;
+  if (typeof floor === 'string') updates.floor = floor.trim();
+  if (typeof doctorName === 'string') updates.doctorName = doctorName.trim();
+  if (typeof description === 'string') updates.description = description.trim();
+  if (typeof defaultQueueUrl === 'string') updates.defaultQueueUrl = defaultQueueUrl.trim();
+  if (defaultPlaylistId !== undefined) updates.defaultPlaylistId = defaultPlaylistId || undefined;
+  if (typeof offHoursTitle === 'string') {
+    updates.offHoursTitle = offHoursTitle.trim() || DEFAULT_OFF_HOURS_TITLE;
+  }
+  if (typeof offHoursMessage === 'string') {
+    updates.offHoursMessage = offHoursMessage.trim() || DEFAULT_OFF_HOURS_MESSAGE;
+  }
+  if (leaveTouched) {
+    updates.leaveEnabled = mergedLeaveEnabled;
+    updates.leaveFrom = normalizedLeaveFrom;
+    updates.leaveTill = normalizedLeaveTill;
+    if (typeof leaveTitle === 'string') {
+      updates.leaveTitle = leaveTitle.trim() || DEFAULT_LEAVE_TITLE;
+    }
+    if (typeof leaveMessage === 'string') {
+      updates.leaveMessage = leaveMessage.trim() || DEFAULT_LEAVE_MESSAGE;
+    }
+    if (leaveShowTiming !== undefined) {
+      updates.leaveShowTiming = Boolean(leaveShowTiming);
+    }
+    if (typeof leaveTimingText === 'string') {
+      updates.leaveTimingText = leaveTimingText.trim();
+    }
+  }
+  if (status === 'active' || status === 'inactive') updates.status = status;
+
+  try {
+    const department = departmentRepo.update(req.params.id, updates);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    // Bump targetConfigVersion and push updated config (including settings.doctor) to every screen in this department
+    const deptScreens = screenRepo.getByDepartment(department.id);
+    for (const scr of deptScreens) {
+      const newTargetVersion = screenRepo.incrementTargetConfigVersion(scr.id);
+      if (io) {
+        const config = resolverService.resolveScreenConfig(scr.id);
+        io.to(`screen:${scr.id}`).emit('config:update', {
+          config,
+          targetConfigVersion: newTargetVersion,
+        });
+      }
+    }
+    if (io && deptScreens.length > 0) {
+      io.emit('screens:changed');
+    }
+
+    if (leaveTouched) {
+      const nextLeaveState = getDepartmentLeaveState(department, now);
+      if (previousLeaveState === 'NONE' && nextLeaveState !== 'NONE') {
+        auditRepo.log(
+          'CREATE_DEPARTMENT_LEAVE',
+          'Department',
+          department.id,
+          `Created doctor leave for ${department.name} (${department.leaveFrom} to ${department.leaveTill})`
+        );
+      } else if (previousLeaveState !== 'NONE' && nextLeaveState === 'NONE') {
+        auditRepo.log(
+          'END_DEPARTMENT_LEAVE',
+          'Department',
+          department.id,
+          `Ended doctor leave for ${department.name}`
+        );
+      } else if (nextLeaveState !== 'NONE') {
+        auditRepo.log(
+          'UPDATE_DEPARTMENT_LEAVE',
+          'Department',
+          department.id,
+          `Updated doctor leave for ${department.name} (${department.leaveFrom} to ${department.leaveTill})`
+        );
+      }
+    } else {
+      auditRepo.log(
+        'UPDATE_DEPARTMENT',
+        'Department',
+        department.id,
+        `Updated department ${department.name} (pushed config update to ${deptScreens.length} screen(s))`
+      );
+    }
+
+    return res.json({ success: true, department });
+  } catch (err: any) {
+    if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || err?.message?.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({
+        success: false,
+        message: `Department code "${cleanCode || current.code}" already exists.`,
+      });
+    }
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to update department.' });
+  }
 });
 
 router.delete('/:id', (req: Request, res: Response) => {
-  const success = departmentRepo.delete(req.params.id);
-  if (!success) {
+  const department = departmentRepo.getById(req.params.id);
+  if (!department) {
     return res.status(404).json({ success: false, message: 'Department not found' });
   }
-  auditRepo.log('DELETE_DEPARTMENT', 'Department', req.params.id, `Deleted department ${req.params.id}`);
-  return res.json({ success: true, message: 'Department deleted successfully' });
+
+  const assignedScreens = screenRepo.getByDepartment(req.params.id);
+  if (assignedScreens.length > 0) {
+    return res.status(409).json({
+      success: false,
+      message: `Cannot delete "${department.name}" because ${assignedScreens.length} TV screen(s) are still assigned to it. Reassign or remove those screens first.`,
+    });
+  }
+
+  try {
+    const success = departmentRepo.delete(req.params.id);
+    if (!success) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+    auditRepo.log('DELETE_DEPARTMENT', 'Department', req.params.id, `Deleted department ${department.name}`);
+    return res.json({ success: true, message: 'Department deleted successfully' });
+  } catch (err: any) {
+    if (err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || err?.message?.includes('FOREIGN KEY constraint failed')) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot delete "${department.name}" because screens or other records are still linked to it.`,
+      });
+    }
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to delete department.' });
+  }
 });
 
 export default router;

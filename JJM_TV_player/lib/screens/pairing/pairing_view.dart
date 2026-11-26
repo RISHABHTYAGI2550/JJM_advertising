@@ -16,7 +16,9 @@ class PairingView extends StatefulWidget {
 class _PairingViewState extends State<PairingView> {
   String _pairingCode = "------";
   bool _isLoading = true;
-  String _statusMessage = "Connecting to JJM Hospital Control Server...";
+  String _statusMessage = "Connecting to Hospital Control Server...";
+  String _hospitalName = "JJM HOSPITAL";
+  String _hospitalBranch = "DIGITAL SIGNAGE & QUEUE DISPLAY PLAYER";
   bool _isServerConnected = false;
   bool _isRetrying = false; // Guard: prevent concurrent background retries
   Timer? _refreshTimer;
@@ -55,6 +57,17 @@ class _PairingViewState extends State<PairingView> {
     try {
       final session = await ApiService.requestPairingSession();
       if (session != null && session['pairingCode'] != null && mounted) {
+        final publicSettings = await ApiService.fetchPublicSettings();
+        if (publicSettings != null && mounted) {
+          setState(() {
+            _hospitalName = (publicSettings['hospitalName']?.toString().trim().isNotEmpty == true)
+                ? publicSettings['hospitalName'].toString().trim().toUpperCase()
+                : _hospitalName;
+            _hospitalBranch = (publicSettings['hospitalBranch']?.toString().trim().isNotEmpty == true)
+                ? publicSettings['hospitalBranch'].toString().trim().toUpperCase()
+                : _hospitalBranch;
+          });
+        }
         _applyPairingSession(session);
       }
     } finally {
@@ -71,7 +84,18 @@ class _PairingViewState extends State<PairingView> {
     final session = await ApiService.requestPairingSession();
 
     if (session != null && session['pairingCode'] != null) {
+      final publicSettings = await ApiService.fetchPublicSettings();
       if (mounted) {
+        if (publicSettings != null) {
+          setState(() {
+            _hospitalName = (publicSettings['hospitalName']?.toString().trim().isNotEmpty == true)
+                ? publicSettings['hospitalName'].toString().trim().toUpperCase()
+                : _hospitalName;
+            _hospitalBranch = (publicSettings['hospitalBranch']?.toString().trim().isNotEmpty == true)
+                ? publicSettings['hospitalBranch'].toString().trim().toUpperCase()
+                : _hospitalBranch;
+          });
+        }
         _applyPairingSession(session);
       }
     } else {
@@ -196,10 +220,10 @@ class _PairingViewState extends State<PairingView> {
                       Flexible(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          children: const [
+                          children: [
                             Text(
-                              "JJM HOSPITAL KASHIPUR",
-                              style: TextStyle(
+                              _hospitalName,
+                              style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 22,
                                 fontWeight: FontWeight.w800,
@@ -208,8 +232,8 @@ class _PairingViewState extends State<PairingView> {
                               softWrap: true,
                             ),
                             Text(
-                              "DIGITAL SIGNAGE & QUEUE DISPLAY PLAYER",
-                              style: TextStyle(
+                              _hospitalBranch,
+                              style: const TextStyle(
                                 color: _lightPurple,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,

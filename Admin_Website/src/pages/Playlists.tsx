@@ -197,7 +197,7 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
 
         <button className="btn btn-primary" onClick={openAddModal}>
           <Plus size={15} />
-          <span>+ Create Playlist</span>
+          <span>Create Playlist</span>
         </button>
       </div>
 

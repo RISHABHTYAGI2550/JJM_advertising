@@ -19,6 +19,7 @@ import {
 import { Screen, Department, DeviceCommand, CommandType, Campaign } from '../types';
 import { api } from '../services/api';
 import { getSocket } from '../services/socket';
+import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
 
 interface ScreenDetailModalProps {
   screen: Screen | null;
@@ -57,7 +58,10 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
   const [isExecutingCommand, setIsExecutingCommand] = useState<string | null>(null);
 
   const dept = departments.find((d) => d.id === screen.departmentId);
+  const selectedFormDept = departments.find((d) => d.id === departmentId);
   const isOnline = screen.connectionStatus === 'online';
+  const hasSavedUrlMismatch = hasQueueUrlMismatch(screen.queueUrl, dept?.defaultQueueUrl);
+  const hasFormUrlMismatch = hasQueueUrlMismatch(queueUrl, selectedFormDept?.defaultQueueUrl);
 
   const fetchRecentCommands = async () => {
     try {
@@ -222,12 +226,35 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
           {/* Tab 1: Live Control & Preview */}
           {activeTab === 'control' && (
             <>
+              {hasSavedUrlMismatch && dept && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    backgroundColor: 'var(--warning-subtle)',
+                    border: '1px solid #FCDFA7',
+                    color: '#92400E',
+                    fontSize: '12px',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '8px',
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <div>
+                    <strong>Queue URL mismatch:</strong> This TV&apos;s Queue URL differs from{' '}
+                    <strong>{dept.name}</strong>&apos;s default queue URL ({dept.defaultQueueUrl}). Visiting hours
+                    follow the assigned department and may not match this doctor.
+                  </div>
+                </div>
+              )}
+
               {/* Live TV Preview Frame */}
               <div className="tv-preview-frame">
                 <div className="tv-preview-header">
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: '#FFFFFF', fontWeight: 600 }}>
                     <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />
-                    <span>Now Playing: {screen.currentContent === 'queue' ? 'Doctor OPD Queue' : screen.currentContent || 'Queue'}</span>
+                    <span>Now Playing: {formatScreenContentLabel(screen.currentContent)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <a
@@ -528,6 +555,40 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
                   onChange={(e) => setQueueUrl(e.target.value)}
                   required
                 />
+                {hasFormUrlMismatch && selectedFormDept && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      backgroundColor: 'var(--warning-subtle)',
+                      border: '1px solid #FCDFA7',
+                      color: '#92400E',
+                      fontSize: '12px',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                      <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                      <span>
+                        This Queue URL differs from <strong>{selectedFormDept.name}</strong>&apos;s default queue URL (
+                        <code>{selectedFormDept.defaultQueueUrl}</code>). Visiting hours belong to the selected
+                        department, so this URL may belong to a different doctor.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => setQueueUrl(selectedFormDept.defaultQueueUrl)}
+                      style={{ flexShrink: 0, fontSize: '11px', padding: '4px 8px' }}
+                    >
+                      Use Dept URL
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>

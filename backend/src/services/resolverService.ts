@@ -4,7 +4,26 @@ import { campaignRepo } from '../db/repositories/campaignRepository';
 import { mediaRepo } from '../db/repositories/mediaRepository';
 import { playlistRepo } from '../db/repositories/miscRepositories';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
-import { ResolvedDisplayConfig, Screen, Campaign, PlaylistItem } from '../types';
+import { settingsRepo } from '../db/repositories/settingsRepository';
+import {
+  Campaign,
+  Department,
+  DoctorDisplaySettings,
+  EmergencyAnnouncement,
+  PlaylistItem,
+  ResolvedDisplayConfig,
+  Screen,
+} from '../types';
+import {
+  DEFAULT_LEAVE_MESSAGE,
+  DEFAULT_LEAVE_TITLE,
+  DEFAULT_OFF_HOURS_MESSAGE,
+  DEFAULT_OFF_HOURS_TITLE,
+  DEFAULT_VISITING_DAYS,
+  DEFAULT_VISITING_SLOTS,
+  evaluateDoctorSchedule,
+} from './visitingHours';
+import { getSystemNow } from '../utils/testClock';
 
 export class ResolverService {
   /**
@@ -22,157 +41,132 @@ export class ResolverService {
     }
 
     const department = departmentRepo.getById(screen.departmentId);
-    const departmentName = department?.name || 'Hospital Department';
-    const queueUrl = screen.queueUrl || department?.defaultQueueUrl || 'https://hms.jjmhospitalkashipur.com/qd';
-    const staleThresholdSeconds = screen.staleThresholdSeconds || 180;
-    const configVersion = screen.targetConfigVersion || 1;
-    const mediaManifestVersion = mediaRepo.getManifestVersion();
-
-    // Check target-aware active emergency
     const activeEmergency = emergencyRepo.getActive(screen.id, screen.departmentId);
+    const appSettings = settingsRepo.getSettings();
 
-    // If playback is paused, return queue-only
+    // 1. Playback paused -> queue-only
     if (screen.isPaused) {
-      return {
-        screenId: screen.id,
-        screenName: screen.name,
-        departmentId: screen.departmentId,
-        departmentName,
-        queueUrl,
-        staleThresholdSeconds,
-        configVersion,
-        mediaManifestVersion,
+      return this.buildResolvedConfig({
+        screen,
+        department,
+        activeEmergency,
         activeCampaign: null,
         playlist: [
           { id: 'item-pause-queue', type: 'queue', title: 'Doctor Live Token Queue', duration: 9999, order: 1 },
         ],
-        settings: {
-          transition: 'fade',
-          heartbeatSeconds: 20,
-          offlineMediaCached: true,
-          isPaused: true,
-          powerState: screen.powerState || 'on',
-          rotation: screen.rotation || 0,
-          emergencyAnnouncement: activeEmergency,
-        },
-      };
+      });
     }
 
-    // Manual screen-level campaign override
+    // 2. Manual screen-level campaign override
     if (screen.currentCampaignId) {
       if (screen.currentCampaignId === 'NONE') {
-        // Force Queue Only
-        return {
-          screenId: screen.id,
-          screenName: screen.name,
-          departmentId: screen.departmentId,
-          departmentName,
-          queueUrl,
-          staleThresholdSeconds,
-          configVersion,
-          mediaManifestVersion,
+        return this.buildResolvedConfig({
+          screen,
+          department,
+          activeEmergency,
           activeCampaign: null,
           playlist: [{ id: 'override-queue', type: 'queue', title: 'Doctor Live Token Queue', duration: 30, order: 1 }],
-          settings: {
-            transition: 'fade',
-            heartbeatSeconds: 20,
-            offlineMediaCached: true,
-            isPaused: !!screen.isPaused,
-            powerState: screen.powerState || 'on',
-            rotation: screen.rotation || 0,
-            emergencyAnnouncement: activeEmergency,
+        });
+      }
+
+      const overrideCampaign = campaignRepo.getById(screen.currentCampaignId);
+      if (overrideCampaign && overrideCampaign.status === 'active') {
+        return this.buildResolvedConfig({
+          screen,
+          department,
+          activeEmergency,
+          activeCampaign: {
+            id: overrideCampaign.id,
+            name: overrideCampaign.name,
+            type: overrideCampaign.type,
+            priority: overrideCampaign.priority,
+            contentType: overrideCampaign.contentType,
           },
-        };
-      } else {
-        const overrideCampaign = campaignRepo.getById(screen.currentCampaignId);
-        if (overrideCampaign && overrideCampaign.status === 'active') {
-          return this.buildConfigFromCampaign(
-            screen,
-            departmentName,
-            queueUrl,
-            staleThresholdSeconds,
-            configVersion,
-            mediaManifestVersion,
-            overrideCampaign,
-            activeEmergency
-          );
-        }
+          playlist: this.resolveCampaignPlaylistItems(overrideCampaign, appSettings.defaultAdDuration),
+          announcementTicker: overrideCampaign.type === 'emergency' ? overrideCampaign.name : undefined,
+        });
       }
     }
 
-    // Resolve eligible targeted campaigns if no active override
+    // 3. Resolve eligible targeted campaigns
     const eligibleCampaigns = campaignRepo.getActiveForScreen(screen.id, screen.departmentId);
-
     if (eligibleCampaigns.length > 0) {
-      // Combine all eligible campaigns into a single looping playlist
       let combinedItems: PlaylistItem[] = [];
       const primaryCampaign = eligibleCampaigns[0];
 
       for (const campaign of eligibleCampaigns) {
-        const tempConfig = this.buildConfigFromCampaign(
-          screen,
-          departmentName,
-          queueUrl,
-          staleThresholdSeconds,
-          configVersion,
-          mediaManifestVersion,
-          campaign,
-          activeEmergency
+        combinedItems = combinedItems.concat(
+          this.resolveCampaignPlaylistItems(campaign, appSettings.defaultAdDuration)
         );
-        combinedItems = combinedItems.concat(tempConfig.playlist);
       }
 
-      // Re-index order
       combinedItems.forEach((item, index) => {
         item.order = index + 1;
-        // Make IDs unique if there are multiple queue items
         if (item.type === 'queue') {
           item.id = `${item.id}-${index}`;
         }
       });
 
-      return {
-        screenId: screen.id,
-        screenName: screen.name,
-        departmentId: screen.departmentId,
-        departmentName,
-        queueUrl,
-        staleThresholdSeconds,
-        configVersion,
-        mediaManifestVersion,
+      return this.buildResolvedConfig({
+        screen,
+        department,
+        activeEmergency,
         activeCampaign: {
-          id: primaryCampaign.id, // Report the highest priority one as active for UI purposes
-          name: eligibleCampaigns.length > 1 ? `${primaryCampaign.name} (+${eligibleCampaigns.length - 1} more)` : primaryCampaign.name,
+          id: primaryCampaign.id,
+          name:
+            eligibleCampaigns.length > 1
+              ? `${primaryCampaign.name} (+${eligibleCampaigns.length - 1} more)`
+              : primaryCampaign.name,
           type: 'multiple',
           priority: primaryCampaign.priority,
           contentType: 'mixed',
         },
         playlist: combinedItems,
-        settings: {
-          transition: 'fade',
-          heartbeatSeconds: 20,
-          offlineMediaCached: true,
-          isPaused: !!screen.isPaused,
-          powerState: screen.powerState || 'on',
-          rotation: screen.rotation || 0,
-          emergencyAnnouncement: activeEmergency,
-          announcementTicker: undefined,
-        },
-      };
+      });
     }
 
-    // Default Playlist resolution
+    // 4. Default Playlist resolution
     let playlist = playlistRepo.getById(screen.playlistId || '');
     if (!playlist && department?.defaultPlaylistId) {
       playlist = playlistRepo.getById(department.defaultPlaylistId);
     }
     if (!playlist) {
-      playlist = playlistRepo.getAll().find(p => p.isDefault) || playlistRepo.getAll()[0];
+      playlist = playlistRepo.getAll().find((p) => p.isDefault) || playlistRepo.getAll()[0];
     }
 
     const playlistItems: PlaylistItem[] = playlist?.items.length
       ? playlist.items
       : [{ id: 'item-1', type: 'queue', title: 'Doctor Live Token Queue', duration: 30, order: 1 }];
+
+    return this.buildResolvedConfig({
+      screen,
+      department,
+      activeEmergency,
+      activeCampaign: null,
+      playlist: playlistItems,
+    });
+  }
+
+  /**
+   * Single shared builder so every config path populates identical settings (including settings.doctor).
+   */
+  private buildResolvedConfig(params: {
+    screen: Screen;
+    department?: Department;
+    activeEmergency: EmergencyAnnouncement | null;
+    activeCampaign: ResolvedDisplayConfig['activeCampaign'];
+    playlist: PlaylistItem[];
+    announcementTicker?: string;
+  }): ResolvedDisplayConfig {
+    const { screen, department, activeEmergency, activeCampaign, playlist, announcementTicker } = params;
+    const appSettings = settingsRepo.getSettings();
+    const departmentName = department?.name || 'Hospital Department';
+    const queueUrl = screen.queueUrl || department?.defaultQueueUrl || 'https://hms.jjmhospitalkashipur.com/qd';
+    const staleThresholdSeconds = screen.staleThresholdSeconds || appSettings.staleThresholdSeconds;
+    const configVersion = screen.targetConfigVersion || 1;
+    const mediaManifestVersion = mediaRepo.getManifestVersion();
+
+    const now = getSystemNow();
 
     return {
       screenId: screen.id,
@@ -183,46 +177,100 @@ export class ResolverService {
       staleThresholdSeconds,
       configVersion,
       mediaManifestVersion,
-      activeCampaign: null,
-      playlist: playlistItems,
+      serverTime: now.toISOString(),
+      activeCampaign,
+      playlist,
       settings: {
         transition: 'fade',
-        heartbeatSeconds: 20,
+        heartbeatSeconds: appSettings.heartbeatIntervalSeconds,
         offlineMediaCached: true,
         isPaused: !!screen.isPaused,
         powerState: screen.powerState || 'on',
         rotation: screen.rotation || 0,
         emergencyAnnouncement: activeEmergency,
+        announcementTicker,
+        doctor: this.buildDoctorSettings(department, departmentName, now),
+        hospitalName: appSettings.hospitalName,
+        hospitalBranch: appSettings.hospitalBranch,
+        supportPhone: appSettings.supportPhone,
+        defaultAdDuration: appSettings.defaultAdDuration,
+        nightlyRestartEnabled: appSettings.nightlyRestartEnabled,
+        nightlyRestartTime: appSettings.nightlyRestartTime,
+        kioskLock: appSettings.kioskLock,
+        emergencySoundEnabled: appSettings.emergencySoundEnabled,
       },
     };
   }
 
-  private buildConfigFromCampaign(
-    screen: Screen,
-    departmentName: string,
-    queueUrl: string,
-    staleThresholdSeconds: number,
-    configVersion: number,
-    mediaManifestVersion: number,
-    campaign: Campaign,
-    emergency: any
-  ): ResolvedDisplayConfig {
+  private buildDoctorSettings(department: Department | undefined, departmentName: string, now: Date = getSystemNow()): DoctorDisplaySettings {
+    const scheduleEnabled = department?.scheduleEnabled ?? false;
+    const visitingDays = department?.visitingDays ?? DEFAULT_VISITING_DAYS;
+    const visitingSlots = department?.visitingSlots ?? DEFAULT_VISITING_SLOTS;
+    const offHoursTitle = department?.offHoursTitle || DEFAULT_OFF_HOURS_TITLE;
+    const offHoursMessage = department?.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE;
+    const leaveEnabled = department?.leaveEnabled ?? false;
+    const leaveFrom = department?.leaveFrom ?? null;
+    const leaveTill = department?.leaveTill ?? null;
+    const leaveTitle = department?.leaveTitle || DEFAULT_LEAVE_TITLE;
+    const leaveMessage = department?.leaveMessage || DEFAULT_LEAVE_MESSAGE;
+    const leaveShowTiming = department?.leaveShowTiming ?? true;
+    const leaveTimingText = department?.leaveTimingText || '';
+
+    const evaluation = evaluateDoctorSchedule(
+      department
+        ? {
+            name: department.name,
+            doctorName: department.doctorName,
+            scheduleEnabled,
+            visitingDays,
+            visitingSlots,
+            offHoursTitle,
+            offHoursMessage,
+            leaveEnabled,
+            leaveFrom,
+            leaveTill,
+            leaveTitle,
+            leaveMessage,
+            leaveShowTiming,
+            leaveTimingText,
+          }
+        : undefined,
+      now
+    );
+
+    return {
+      name: department?.doctorName || '',
+      departmentName,
+      scheduleEnabled,
+      visitingDays,
+      visitingSlots,
+      offHoursTitle,
+      offHoursMessage,
+      leaveEnabled,
+      leaveFrom,
+      leaveTill,
+      leaveTitle,
+      leaveMessage,
+      leaveShowTiming,
+      leaveTimingText,
+      ...evaluation,
+    };
+  }
+
+  private resolveCampaignPlaylistItems(campaign: Campaign, defaultAdDuration: number): PlaylistItem[] {
     let items: PlaylistItem[] = [];
 
-    // 1. Explicit playlist campaign (only if contentType is playlist or no media is specified)
     if (campaign.playlistId && (campaign.contentType === 'playlist' || (!campaign.mediaId && !campaign.mediaUrl))) {
       const pl = playlistRepo.getById(campaign.playlistId);
       if (pl && pl.items.length) {
-        items = pl.items;
+        items = pl.items.map((it) => ({ ...it }));
       }
     }
 
-    // 2. Only queue campaign
     if (!items.length && campaign.contentType === 'only_queue') {
       items = [{ id: 'camp-q-only', type: 'queue', title: 'Doctor Live Token Queue', duration: 30, order: 1 }];
     }
 
-    // 3. Media-based campaign (Single Image / Video / Banner)
     if (!items.length && (campaign.mediaId || campaign.mediaUrl)) {
       const media = campaign.mediaId ? mediaRepo.getById(campaign.mediaId) : undefined;
       const mediaUrl = campaign.mediaUrl || media?.url || '';
@@ -241,7 +289,7 @@ export class ResolverService {
           ? campaign.displayDurationSeconds
           : media?.duration && media.duration > 0
           ? media.duration
-          : 15;
+          : defaultAdDuration;
 
       const queueDuration =
         campaign.intervalMinutes && campaign.intervalMinutes > 0
@@ -254,7 +302,6 @@ export class ResolverService {
         campaign.contentType === 'fullscreen_only';
 
       if (isFullscreenOnly) {
-        // Fullscreen ad only (Continuous single image or video playback — no queue)
         items = [
           {
             id: `camp-ad-${campaign.id}`,
@@ -268,8 +315,6 @@ export class ResolverService {
           },
         ];
       } else {
-        // Alternating Single Ad and Doctor OPD Queue
-        // CRITICAL: Put the Ad as ORDER 1 so it plays IMMEDIATELY when the campaign is activated!
         items = [
           {
             id: `camp-ad-${campaign.id}`,
@@ -296,34 +341,7 @@ export class ResolverService {
       items = [{ id: 'camp-q-only', type: 'queue', title: 'Doctor Live Token Queue', duration: 30, order: 1 }];
     }
 
-    return {
-      screenId: screen.id,
-      screenName: screen.name,
-      departmentId: screen.departmentId,
-      departmentName,
-      queueUrl,
-      staleThresholdSeconds,
-      configVersion,
-      mediaManifestVersion,
-      activeCampaign: {
-        id: campaign.id,
-        name: campaign.name,
-        type: campaign.type,
-        priority: campaign.priority,
-        contentType: campaign.contentType,
-      },
-      playlist: items,
-      settings: {
-        transition: 'fade',
-        heartbeatSeconds: 20,
-        offlineMediaCached: true,
-        isPaused: !!screen.isPaused,
-        powerState: screen.powerState || 'on',
-        rotation: screen.rotation || 0,
-        emergencyAnnouncement: emergency,
-        announcementTicker: campaign.type === 'emergency' ? campaign.name : undefined,
-      },
-    };
+    return items;
   }
 }
 

@@ -1,53 +1,143 @@
 import { sqlite } from '../sqlite';
-import { Department } from '../../types';
+import { Department, VisitingSlot } from '../../types';
+import {
+  DEFAULT_LEAVE_MESSAGE,
+  DEFAULT_LEAVE_TITLE,
+  DEFAULT_OFF_HOURS_MESSAGE,
+  DEFAULT_OFF_HOURS_TITLE,
+  DEFAULT_VISITING_DAYS,
+  DEFAULT_VISITING_SLOTS,
+} from '../../services/visitingHours';
 
 export class DepartmentRepository {
-  public getAll(): Department[] {
-    const rows = sqlite.prepare('SELECT * FROM departments ORDER BY name ASC').all() as any[];
-    return rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      code: r.code,
-      floor: r.floor,
-      description: r.description || '',
-      defaultQueueUrl: r.default_queue_url,
-      defaultPlaylistId: r.default_playlist_id || undefined,
-      status: r.status as 'active' | 'inactive',
-      createdAt: r.created_at,
-    }));
+  private parseJsonArray<T>(raw: any, fallback: T[]): T[] {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (_) {}
+    }
+    return fallback;
   }
 
-  public getById(id: string): Department | undefined {
-    const r = sqlite.prepare('SELECT * FROM departments WHERE id = ?').get(id) as any;
-    if (!r) return undefined;
+  private mapRow(r: any): Department {
     return {
       id: r.id,
       name: r.name,
       code: r.code,
       floor: r.floor,
+      doctorName: r.doctor_name || '',
       description: r.description || '',
       defaultQueueUrl: r.default_queue_url,
       defaultPlaylistId: r.default_playlist_id || undefined,
+      scheduleEnabled: r.schedule_enabled === 1,
+      visitingDays: this.parseJsonArray<number>(r.visiting_days, DEFAULT_VISITING_DAYS),
+      visitingSlots: this.parseJsonArray<VisitingSlot>(r.visiting_slots, DEFAULT_VISITING_SLOTS),
+      offHoursTitle: r.off_hours_title || DEFAULT_OFF_HOURS_TITLE,
+      offHoursMessage: r.off_hours_message || DEFAULT_OFF_HOURS_MESSAGE,
+      leaveEnabled: r.leave_enabled === 1,
+      leaveFrom: r.leave_from || null,
+      leaveTill: r.leave_till || null,
+      leaveTitle: r.leave_title || DEFAULT_LEAVE_TITLE,
+      leaveMessage: r.leave_message || DEFAULT_LEAVE_MESSAGE,
+      leaveShowTiming: r.leave_show_timing !== 0,
+      leaveTimingText: r.leave_timing_text || '',
       status: r.status as 'active' | 'inactive',
       createdAt: r.created_at,
     };
   }
 
-  public create(dept: Omit<Department, 'id' | 'createdAt'> & { id?: string }): Department {
-    const id = dept.id || `DEP-${dept.code.toUpperCase()}`;
+  public getAll(): Department[] {
+    const rows = sqlite.prepare('SELECT * FROM departments ORDER BY name ASC').all() as any[];
+    return rows.map((r) => this.mapRow(r));
+  }
+
+  public getById(id: string): Department | undefined {
+    const r = sqlite.prepare('SELECT * FROM departments WHERE id = ?').get(id) as any;
+    return r ? this.mapRow(r) : undefined;
+  }
+
+  public getByCode(code: string): Department | undefined {
+    const r = sqlite.prepare('SELECT * FROM departments WHERE UPPER(code) = UPPER(?)').get(code.trim()) as any;
+    return r ? this.mapRow(r) : undefined;
+  }
+
+  public create(
+    dept: Omit<
+      Department,
+      | 'id'
+      | 'createdAt'
+      | 'doctorName'
+      | 'scheduleEnabled'
+      | 'visitingDays'
+      | 'visitingSlots'
+      | 'offHoursTitle'
+      | 'offHoursMessage'
+      | 'leaveEnabled'
+      | 'leaveFrom'
+      | 'leaveTill'
+      | 'leaveTitle'
+      | 'leaveMessage'
+      | 'leaveShowTiming'
+      | 'leaveTimingText'
+    > & {
+      id?: string;
+      doctorName?: string;
+      scheduleEnabled?: boolean;
+      visitingDays?: number[];
+      visitingSlots?: VisitingSlot[];
+      offHoursTitle?: string;
+      offHoursMessage?: string;
+      leaveEnabled?: boolean;
+      leaveFrom?: string | null;
+      leaveTill?: string | null;
+      leaveTitle?: string;
+      leaveMessage?: string;
+      leaveShowTiming?: boolean;
+      leaveTimingText?: string;
+    }
+  ): Department {
+    const normalizedCode = dept.code.trim().toUpperCase();
+    const id = dept.id || `DEP-${normalizedCode}`;
     const createdAt = new Date().toISOString();
 
+    const visitingDays = dept.visitingDays ?? DEFAULT_VISITING_DAYS;
+    const visitingSlots = dept.visitingSlots ?? DEFAULT_VISITING_SLOTS;
+    const offHoursTitle = (dept.offHoursTitle ?? DEFAULT_OFF_HOURS_TITLE).trim() || DEFAULT_OFF_HOURS_TITLE;
+    const offHoursMessage = (dept.offHoursMessage ?? DEFAULT_OFF_HOURS_MESSAGE).trim() || DEFAULT_OFF_HOURS_MESSAGE;
+    const leaveTitle = (dept.leaveTitle ?? DEFAULT_LEAVE_TITLE).trim() || DEFAULT_LEAVE_TITLE;
+    const leaveMessage = (dept.leaveMessage ?? DEFAULT_LEAVE_MESSAGE).trim() || DEFAULT_LEAVE_MESSAGE;
+
     sqlite.prepare(`
-      INSERT INTO departments (id, name, code, floor, description, default_queue_url, default_playlist_id, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO departments (
+        id, name, code, floor, doctor_name, description, default_queue_url, default_playlist_id,
+        schedule_enabled, visiting_days, visiting_slots, off_hours_title, off_hours_message,
+        leave_enabled, leave_from, leave_till, leave_title, leave_message, leave_show_timing, leave_timing_text,
+        status, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
-      dept.name,
-      dept.code.toUpperCase(),
-      dept.floor,
-      dept.description || '',
-      dept.defaultQueueUrl,
+      dept.name.trim(),
+      normalizedCode,
+      dept.floor.trim(),
+      (dept.doctorName || '').trim(),
+      (dept.description || '').trim(),
+      dept.defaultQueueUrl.trim(),
       dept.defaultPlaylistId || null,
+      dept.scheduleEnabled ? 1 : 0,
+      JSON.stringify(visitingDays),
+      JSON.stringify(visitingSlots),
+      offHoursTitle,
+      offHoursMessage,
+      dept.leaveEnabled ? 1 : 0,
+      dept.leaveFrom || null,
+      dept.leaveTill || null,
+      leaveTitle,
+      leaveMessage,
+      dept.leaveShowTiming !== false ? 1 : 0,
+      (dept.leaveTimingText || '').trim(),
       dept.status || 'active',
       createdAt
     );
@@ -62,15 +152,34 @@ export class DepartmentRepository {
     const updated = { ...current, ...updates };
     sqlite.prepare(`
       UPDATE departments
-      SET name = ?, code = ?, floor = ?, description = ?, default_queue_url = ?, default_playlist_id = ?, status = ?
+      SET name = ?, code = ?, floor = ?, doctor_name = ?, description = ?,
+          default_queue_url = ?, default_playlist_id = ?,
+          schedule_enabled = ?, visiting_days = ?, visiting_slots = ?,
+          off_hours_title = ?, off_hours_message = ?,
+          leave_enabled = ?, leave_from = ?, leave_till = ?,
+          leave_title = ?, leave_message = ?, leave_show_timing = ?, leave_timing_text = ?,
+          status = ?
       WHERE id = ?
     `).run(
-      updated.name,
-      updated.code.toUpperCase(),
-      updated.floor,
-      updated.description,
-      updated.defaultQueueUrl,
+      updated.name.trim(),
+      updated.code.trim().toUpperCase(),
+      updated.floor.trim(),
+      (updated.doctorName || '').trim(),
+      (updated.description || '').trim(),
+      updated.defaultQueueUrl.trim(),
       updated.defaultPlaylistId || null,
+      updated.scheduleEnabled ? 1 : 0,
+      JSON.stringify(updated.visitingDays ?? DEFAULT_VISITING_DAYS),
+      JSON.stringify(updated.visitingSlots ?? DEFAULT_VISITING_SLOTS),
+      (updated.offHoursTitle || DEFAULT_OFF_HOURS_TITLE).trim() || DEFAULT_OFF_HOURS_TITLE,
+      (updated.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE).trim() || DEFAULT_OFF_HOURS_MESSAGE,
+      updated.leaveEnabled ? 1 : 0,
+      updated.leaveFrom || null,
+      updated.leaveTill || null,
+      (updated.leaveTitle || DEFAULT_LEAVE_TITLE).trim() || DEFAULT_LEAVE_TITLE,
+      (updated.leaveMessage || DEFAULT_LEAVE_MESSAGE).trim() || DEFAULT_LEAVE_MESSAGE,
+      updated.leaveShowTiming !== false ? 1 : 0,
+      (updated.leaveTimingText || '').trim(),
       updated.status,
       id
     );

@@ -4,6 +4,7 @@ import { screenRepo } from '../db/repositories/screenRepository';
 import { mediaRepo } from '../db/repositories/mediaRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { resolverService } from '../services/resolverService';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 import { io } from '../server';
 
 const router = Router();
@@ -29,7 +30,9 @@ router.post('/broadcast-global', (req: Request, res: Response) => {
     mediaUrl: finalMediaUrl as string | undefined,
     priority: priority ? parseInt(priority as string, 10) : 95,
     intervalMinutes: 1,
-    displayDurationSeconds: duration ? parseInt(duration as string, 10) : (media?.duration ?? 15),
+    displayDurationSeconds: duration
+      ? parseInt(duration as string, 10)
+      : (media?.duration ?? settingsRepo.getSettings().defaultAdDuration),
     videoMuted: true, // Default to true for global broadcast unless specified, but there's no UI for it yet, let's keep it safe. Wait, let's just allow it if passed.
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     status: 'active',
@@ -104,7 +107,9 @@ router.post('/', (req: Request, res: Response) => {
     playlistId,
     priority: priority ? parseInt(priority as string, 10) : 50,
     intervalMinutes: intervalMinutes ? parseInt(intervalMinutes as string, 10) : 3,
-    displayDurationSeconds: displayDurationSeconds ? parseInt(displayDurationSeconds as string, 10) : 15,
+    displayDurationSeconds: displayDurationSeconds
+      ? parseInt(displayDurationSeconds as string, 10)
+      : settingsRepo.getSettings().defaultAdDuration,
     videoMuted: videoMuted !== undefined ? !!videoMuted : true,
     daysOfWeek: Array.isArray(daysOfWeek) ? daysOfWeek : [0, 1, 2, 3, 4, 5, 6],
     startDate,

@@ -7,6 +7,8 @@ class StorageService {
   static const String _keyScreenId = "screen_id";
   static const String _keyDeviceToken = "device_token";
   static const String _keyCachedConfig = "cached_display_config";
+  static const String _keyClockOffsetMs = "server_clock_offset_ms";
+  static const String _keyLastNightlyRestartDate = "last_nightly_restart_ist";
 
   static Future<void> saveBackendUrl(String url) async {
     final prefs = await SharedPreferences.getInstance();
@@ -42,6 +44,28 @@ class StorageService {
     await prefs.remove(_keyScreenId);
     await prefs.remove(_keyDeviceToken);
     await prefs.remove(_keyCachedConfig);
+    await prefs.remove(_keyClockOffsetMs);
+    await prefs.remove(_keyLastNightlyRestartDate);
+  }
+
+  static Future<void> saveClockOffsetMs(int offsetMs) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyClockOffsetMs, offsetMs);
+  }
+
+  static Future<int> getClockOffsetMs() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyClockOffsetMs) ?? 0;
+  }
+
+  static Future<void> saveLastNightlyRestartDate(String dateStr) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLastNightlyRestartDate, dateStr);
+  }
+
+  static Future<String?> getLastNightlyRestartDate() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyLastNightlyRestartDate);
   }
 
   static Future<void> saveCachedConfig(ResolvedConfig config) async {

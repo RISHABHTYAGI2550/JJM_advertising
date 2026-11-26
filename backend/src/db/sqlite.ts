@@ -2,12 +2,25 @@ import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
 
-const DATA_DIR = path.join(__dirname, '../../data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
+const resolveDataDir = (): string => {
+  if (process.env.DATA_DIR && process.env.DATA_DIR.trim()) {
+    return path.resolve(path.join(__dirname, '../..'), process.env.DATA_DIR.trim());
+  }
+  return path.join(__dirname, '../../data');
+};
 
-export const DB_PATH = path.join(DATA_DIR, 'hospital_signage.db');
+const resolveDbPath = (): string => {
+  if (process.env.DB_PATH && process.env.DB_PATH.trim()) {
+    return path.resolve(path.join(__dirname, '../..'), process.env.DB_PATH.trim());
+  }
+  return path.join(resolveDataDir(), 'hospital_signage.db');
+};
+
+export const DB_PATH = resolveDbPath();
+const dbDir = path.dirname(DB_PATH);
+if (!fs.existsSync(dbDir)) {
+  fs.mkdirSync(dbDir, { recursive: true });
+}
 
 export const sqlite = new Database(DB_PATH);
 
@@ -37,11 +50,37 @@ export function initDatabaseSchema() {
       name TEXT NOT NULL,
       code TEXT NOT NULL UNIQUE,
       floor TEXT NOT NULL,
+      doctor_name TEXT NOT NULL DEFAULT '',
       description TEXT,
       default_queue_url TEXT NOT NULL,
       default_playlist_id TEXT,
+      schedule_enabled INTEGER NOT NULL DEFAULT 0,
+      visiting_days TEXT NOT NULL DEFAULT '[1,2,3,4,5,6]',
+      visiting_slots TEXT NOT NULL DEFAULT '[{"start":"09:00","end":"14:00"}]',
+      off_hours_title TEXT NOT NULL DEFAULT 'Doctor Not Available',
+      off_hours_message TEXT NOT NULL DEFAULT '{doctor} is not available right now. Next visit: {next}',
+      leave_enabled INTEGER NOT NULL DEFAULT 0,
+      leave_from TEXT,
+      leave_till TEXT,
+      leave_title TEXT NOT NULL DEFAULT 'Doctor On Leave',
+      leave_message TEXT NOT NULL DEFAULT '{doctor} is on leave from {from} to {till}.',
+      leave_show_timing INTEGER NOT NULL DEFAULT 1,
+      leave_timing_text TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL
+    );
+
+    -- Schema Migrations / One-Time Seed Tracking
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+
+    -- Application Settings & Admin Credential Hashes
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
 
     -- Physical Hardware Devices
@@ -237,6 +276,63 @@ export function initDatabaseSchema() {
     sqlite.exec("ALTER TABLE campaigns ADD COLUMN video_muted INTEGER NOT NULL DEFAULT 1;");
   } catch (e: any) {}
 
+  // Safe additive migrations for departments columns
+  try {
+    const deptCols = sqlite.prepare("PRAGMA table_info(departments)").all() as Array<{ name: string }>;
+    const existingDeptCols = new Set(deptCols.map((c) => c.name));
+    const deptAlterStatements: Array<[string, string]> = [
+      ['doctor_name', "ALTER TABLE departments ADD COLUMN doctor_name TEXT NOT NULL DEFAULT '';"],
+      ['schedule_enabled', 'ALTER TABLE departments ADD COLUMN schedule_enabled INTEGER NOT NULL DEFAULT 0;'],
+      ['visiting_days', "ALTER TABLE departments ADD COLUMN visiting_days TEXT NOT NULL DEFAULT '[1,2,3,4,5,6]';"],
+      [
+        'visiting_slots',
+        'ALTER TABLE departments ADD COLUMN visiting_slots TEXT NOT NULL DEFAULT \'[{"start":"09:00","end":"14:00"}]\';',
+      ],
+      ['off_hours_title', "ALTER TABLE departments ADD COLUMN off_hours_title TEXT NOT NULL DEFAULT 'Doctor Not Available';"],
+      [
+        'off_hours_message',
+        "ALTER TABLE departments ADD COLUMN off_hours_message TEXT NOT NULL DEFAULT '{doctor} is not available right now. Next visit: {next}';",
+      ],
+      ['leave_enabled', 'ALTER TABLE departments ADD COLUMN leave_enabled INTEGER NOT NULL DEFAULT 0;'],
+      ['leave_from', 'ALTER TABLE departments ADD COLUMN leave_from TEXT;'],
+      ['leave_till', 'ALTER TABLE departments ADD COLUMN leave_till TEXT;'],
+      ['leave_title', "ALTER TABLE departments ADD COLUMN leave_title TEXT NOT NULL DEFAULT 'Doctor On Leave';"],
+      [
+        'leave_message',
+        "ALTER TABLE departments ADD COLUMN leave_message TEXT NOT NULL DEFAULT '{doctor} is on leave from {from} to {till}.';",
+      ],
+      ['leave_show_timing', 'ALTER TABLE departments ADD COLUMN leave_show_timing INTEGER NOT NULL DEFAULT 1;'],
+      ['leave_timing_text', "ALTER TABLE departments ADD COLUMN leave_timing_text TEXT NOT NULL DEFAULT '';"],
+    ];
+    for (const [colName, sql] of deptAlterStatements) {
+      if (!existingDeptCols.has(colName)) {
+        sqlite.exec(sql);
+      }
+    }
+  } catch (e: any) {
+    console.error('Error migrating departments columns:', e.message);
+  }
+
+  // One-time, idempotent backfill: copy description values starting with "Dr" into empty doctor_name
+  try {
+    const backfillDone = sqlite
+      .prepare("SELECT 1 FROM schema_migrations WHERE id = 'DEPT_DOCTOR_BACKFILL_V1'")
+      .get();
+    if (!backfillDone) {
+      sqlite.exec(`
+        UPDATE departments
+        SET doctor_name = TRIM(description)
+        WHERE TRIM(COALESCE(doctor_name, '')) = ''
+          AND TRIM(COALESCE(description, '')) LIKE 'Dr%';
+      `);
+      sqlite
+        .prepare("INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES ('DEPT_DOCTOR_BACKFILL_V1', ?)")
+        .run(new Date().toISOString());
+    }
+  } catch (e: any) {
+    console.error('Error backfilling departments.doctor_name:', e.message);
+  }
+
   // Ensure NONE campaign exists for overrides
   try {
     sqlite.prepare(`
@@ -248,37 +344,50 @@ export function initDatabaseSchema() {
     `).run(new Date().toISOString());
   } catch (e: any) {}
 
-  // Seed default departments based on HMS data
+  // Seed default departments only once and never on a database that already has departments
   try {
-    const depts = [
-      { code: 'DOC038', name: 'Pediatrics', description: 'Dr. Arun Pachauri', floor: '1st Floor, Block-A' },
-      { code: 'DOC041', name: 'Radiology & Imaging', description: 'Dr. Brij Mohan Goel', floor: 'Ground Floor, Block-A' },
-      { code: 'DOC040', name: 'Cardiology', description: 'Dr. Ashok Goel', floor: 'Unknown Floor' },
-      { code: 'DOC039', name: 'Anaesthesia and Critical Care', description: 'Dr. Yamini Goel', floor: 'Unknown Floor' },
-      { code: 'DOC00031', name: 'Nephrology', description: 'Dr Abhishek Goel', floor: 'Unknown Floor' },
-      { code: 'DOC043', name: 'Obstetrics & Gynecology', description: 'Dr. Ruchi Rastogi', floor: 'Unknown Floor' },
-      { code: 'DOC042', name: 'General Surgery', description: 'Dr. Pradeep Raj Rastogi', floor: 'Unknown Floor' },
-      { code: 'DOC035', name: 'Surgeon', description: 'Dr. Altaf Hussain Bhat', floor: 'Unknown Floor' },
-      { code: 'DOC037', name: 'Orthopedics', description: 'Dr. Ashok Kumar Sirohi', floor: 'Ground Floor, Block-B' },
-      { code: 'DOC036', name: 'General Medicine', description: 'Dr. Swami Prasad Gupta', floor: '1st Floor, Block-A' }
-    ];
+    const seedDone = sqlite
+      .prepare("SELECT 1 FROM schema_migrations WHERE id = 'SEED_DEFAULT_DEPARTMENTS_V1'")
+      .get();
+    if (!seedDone) {
+      const existingCount = (sqlite.prepare('SELECT COUNT(*) AS cnt FROM departments').get() as { cnt: number }).cnt;
+      if (existingCount === 0) {
+        const depts = [
+          { code: 'DOC038', name: 'Pediatrics', doctorName: 'Dr. Arun Pachauri', floor: '1st Floor, Block-A' },
+          { code: 'DOC041', name: 'Radiology & Imaging', doctorName: 'Dr. Brij Mohan Goel', floor: 'Ground Floor, Block-A' },
+          { code: 'DOC040', name: 'Cardiology', doctorName: 'Dr. Ashok Goel', floor: 'Unknown Floor' },
+          { code: 'DOC039', name: 'Anaesthesia and Critical Care', doctorName: 'Dr. Yamini Goel', floor: 'Unknown Floor' },
+          { code: 'DOC00031', name: 'Nephrology', doctorName: 'Dr Abhishek Goel', floor: 'Unknown Floor' },
+          { code: 'DOC043', name: 'Obstetrics & Gynecology', doctorName: 'Dr. Ruchi Rastogi', floor: 'Unknown Floor' },
+          { code: 'DOC042', name: 'General Surgery', doctorName: 'Dr. Pradeep Raj Rastogi', floor: 'Unknown Floor' },
+          { code: 'DOC035', name: 'Surgeon', doctorName: 'Dr. Altaf Hussain Bhat', floor: 'Unknown Floor' },
+          { code: 'DOC037', name: 'Orthopedics', doctorName: 'Dr. Ashok Kumar Sirohi', floor: 'Ground Floor, Block-B' },
+          { code: 'DOC036', name: 'General Medicine', doctorName: 'Dr. Swami Prasad Gupta', floor: '1st Floor, Block-A' }
+        ];
 
-    const insertDept = sqlite.prepare(`
-      INSERT OR IGNORE INTO departments (id, name, code, floor, description, default_queue_url, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
-    `);
+        const insertDept = sqlite.prepare(`
+          INSERT OR IGNORE INTO departments (id, name, code, floor, doctor_name, description, default_queue_url, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        `);
 
-    for (const d of depts) {
-      const id = require('crypto').randomUUID ? require('crypto').randomUUID() : Math.random().toString(36).substring(2, 15);
-      insertDept.run(
-        id,
-        d.name,
-        d.code,
-        d.floor,
-        d.description,
-        'https://hms.jjmhospitalkashipur.com/qd/' + d.code,
-        new Date().toISOString()
-      );
+        const now = new Date().toISOString();
+        for (const d of depts) {
+          const id = require('crypto').randomUUID ? require('crypto').randomUUID() : Math.random().toString(36).substring(2, 15);
+          insertDept.run(
+            id,
+            d.name,
+            d.code,
+            d.floor,
+            d.doctorName,
+            '',
+            'https://hms.jjmhospitalkashipur.com/qd/' + d.code,
+            now
+          );
+        }
+      }
+      sqlite
+        .prepare("INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES ('SEED_DEFAULT_DEPARTMENTS_V1', ?)")
+        .run(new Date().toISOString());
     }
   } catch (e: any) {
     console.error('Error seeding departments:', e.message);

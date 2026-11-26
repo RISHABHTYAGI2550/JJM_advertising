@@ -46,4 +46,12 @@ class KioskChannel {
       await _channel.invokeMethod('requestOverlayPermission');
     } catch (_) {}
   }
+
+  /// Toggles Android FLAG_KEEP_SCREEN_ON dynamically
+  static Future<void> setKeepScreenOn(bool enabled) async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('setKeepScreenOn', {'enabled': enabled});
+    } catch (_) {}
+  }
 }

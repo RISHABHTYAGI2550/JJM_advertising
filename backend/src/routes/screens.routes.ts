@@ -8,6 +8,7 @@ import { pairingService } from '../services/pairingService';
 import { resolverService } from '../services/resolverService';
 import { commandService } from '../services/commandService';
 import { healthMonitor } from '../services/healthMonitor';
+import { settingsRepo } from '../db/repositories/settingsRepository';
 import { io } from '../server';
 import { CommandType } from '../types';
 
@@ -55,6 +56,7 @@ router.post('/', (req: Request, res: Response) => {
   const screenCode = code || `DOC${Math.floor(100 + Math.random() * 900)}`;
   const screenId = `SCR-${screenCode}`;
 
+  const defaultStaleThreshold = settingsRepo.getSettings().staleThresholdSeconds;
   const screen = screenRepo.create({
     id: screenId,
     name,
@@ -62,7 +64,7 @@ router.post('/', (req: Request, res: Response) => {
     departmentId,
     location: location || 'Hospital OPD Area',
     queueUrl,
-    staleThresholdSeconds: staleThresholdSeconds || 180,
+    staleThresholdSeconds: staleThresholdSeconds || defaultStaleThreshold,
     targetConfigVersion: 1,
     appliedConfigVersion: 0,
     mediaManifestVersion: 1,
@@ -130,13 +132,14 @@ router.post('/pair-claim', (req: Request, res: Response) => {
   }
 
   try {
+    const defaultStaleThreshold = settingsRepo.getSettings().staleThresholdSeconds;
     const { screen, session } = pairingService.pairScreen(pairingCode, {
       name,
       code,
       departmentId,
       location: location || 'Hospital OPD Area',
       queueUrl,
-      staleThresholdSeconds: staleThresholdSeconds || 180,
+      staleThresholdSeconds: staleThresholdSeconds || defaultStaleThreshold,
     });
 
     if (io) {

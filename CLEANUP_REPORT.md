@@ -373,7 +373,7 @@ All schema definitions, models, repositories, routes, migrations, and services r
 ### 21.4 Verification Suite Results
 - **Backend Startup**: Confirmed starting with clean database on port 5000.
 - **Legacy JSON Removal**: Zero references to `db.json` active at runtime. No JSON fallback.
-- **Admin Authentication**: Verified active via `JJMads@Vibesoft.in` with two-step security verification.
+- **Admin Authentication**: Verified active via server-configured credentials with two-step security verification.
 - **API & Workflow Validation**:
   - `POST /api/departments` &rarr; Verified (ID: `DEP-CARDIO-01`)
   - `POST /api/screens` &rarr; Verified (ID: `SCR-DOC045`, linked to HMS URL `https://hms.jjmhospitalkashipur.com/qd/DOC045`)

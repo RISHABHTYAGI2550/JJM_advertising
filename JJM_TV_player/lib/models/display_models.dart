@@ -59,6 +59,7 @@ class ResolvedConfig {
   final int staleThresholdSeconds;
   final int configVersion;
   final int mediaManifestVersion;
+  final String? serverTime;
   final List<PlaylistItem> playlist;
   final Map<String, dynamic> settings;
   final String? announcementTicker;
@@ -72,6 +73,7 @@ class ResolvedConfig {
     this.staleThresholdSeconds = 180,
     this.configVersion = 1,
     this.mediaManifestVersion = 1,
+    this.serverTime,
     required this.playlist,
     required this.settings,
     this.announcementTicker,
@@ -90,6 +92,7 @@ class ResolvedConfig {
       staleThresholdSeconds: json['staleThresholdSeconds'] is int ? json['staleThresholdSeconds'] : 180,
       configVersion: json['configVersion'] is int ? json['configVersion'] : int.tryParse(json['configVersion']?.toString() ?? '1') ?? 1,
       mediaManifestVersion: json['mediaManifestVersion'] is int ? json['mediaManifestVersion'] : int.tryParse(json['mediaManifestVersion']?.toString() ?? '1') ?? 1,
+      serverTime: json['serverTime']?.toString(),
       playlist: items,
       settings: json['settings'] as Map<String, dynamic>? ?? {},
       announcementTicker: json['settings']?['announcementTicker'],
@@ -106,6 +109,7 @@ class ResolvedConfig {
       'staleThresholdSeconds': staleThresholdSeconds,
       'configVersion': configVersion,
       'mediaManifestVersion': mediaManifestVersion,
+      'serverTime': serverTime,
       'playlist': playlist.map((i) => i.toJson()).toList(),
       'settings': settings,
     };
