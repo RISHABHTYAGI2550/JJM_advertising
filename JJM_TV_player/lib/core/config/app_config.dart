@@ -5,7 +5,7 @@ class AppConfig {
   // Production live backend URL (configurable via build argument --dart-define=BACKEND_URL=...)
   static const String productionBackendUrl = String.fromEnvironment(
     'BACKEND_URL',
-    defaultValue: "https://jjm-advertising.onrender.com",
+    defaultValue: "https://tvads.jjmhospitalkashipur.com",
   );
 
   // Candidate hosts for auto discovery (production first, then local hospital LAN fallback)
@@ -13,6 +13,7 @@ class AppConfig {
     productionBackendUrl,
     "http://10.0.2.2:5000",        // Android Emulator Loopback
     "http://localhost:5000",       // Local fallback
+    "https://tvads.jjmhospitalkashipur.com",
   ];
 
   static String get defaultBackendUrl => productionBackendUrl;
