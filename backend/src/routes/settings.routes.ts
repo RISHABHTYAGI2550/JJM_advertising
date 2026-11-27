@@ -4,12 +4,16 @@ import { settingsRepo, validateAppSettings } from '../db/repositories/settingsRe
 import { screenRepo } from '../db/repositories/screenRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { resolverService } from '../services/resolverService';
+import { canViewScreens } from '../services/permissions';
 import {
-  getActiveAdminEmail,
+  authorize,
+  getActiveSuperAdminEmail,
   invalidateOtherAdminSessions,
-  io,
+  requireSuperAdmin,
   verifyCurrentPasswordAndPin,
-} from '../server';
+} from '../services/authService';
+import { emitAdminEvent } from '../services/socketPermissions';
+import { io } from '../server';
 
 const router = Router();
 
@@ -26,79 +30,189 @@ function pushConfigToAllScreens(): number {
         });
       } catch (_) {}
     }
-    io.emit('screens:changed');
+    emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
   }
   return screens.length;
 }
 
-// GET current application settings (admin only)
-router.get('/', (req: Request, res: Response) => {
-  const settings = settingsRepo.getSettings();
-  const stored = settingsRepo.getStoredCredentialHashes();
-  return res.json({
-    success: true,
-    settings,
-    security: {
-      credentialSource: stored.passwordHash && stored.pinHash ? 'database' : 'environment',
-      adminEmail: getActiveAdminEmail(),
-    },
-  });
-});
-
-// PUT update application settings (admin only)
-router.put('/', (req: Request, res: Response) => {
-  const check = validateAppSettings(req.body || {});
-  if (!check.valid || !check.sanitized) {
-    return res.status(400).json({ success: false, message: check.error || 'Invalid settings payload.' });
+// GET current application settings
+router.get(
+  '/',
+  authorize(
+    (p) =>
+      p.permissions.tabs.settings ||
+      p.permissions.tabs.media ||
+      p.permissions.tabs.campaigns ||
+      p.permissions.tabs.liveFeeds,
+    'You do not have permission to view settings.'
+  ),
+  (req: Request, res: Response) => {
+    const settings = settingsRepo.getSettings();
+    const user = req.authUser!;
+    if (!user.isSuperAdmin) {
+      return res.json({
+        success: true,
+        settings,
+      });
+    }
+    const stored = settingsRepo.getStoredCredentialHashes();
+    return res.json({
+      success: true,
+      settings,
+      security: {
+        credentialSource: stored.passwordHash && stored.pinHash ? 'database' : 'environment',
+        adminEmail: getActiveSuperAdminEmail(),
+      },
+    });
   }
+);
 
-  const updated = settingsRepo.updateSettings(check.sanitized);
-  const pushedCount = pushConfigToAllScreens();
+const ALLOWED_SETTINGS_KEYS = new Set([
+  'hospitalName',
+  'hospitalBranch',
+  'supportPhone',
+  'timezone',
+  'defaultAdDuration',
+  'heartbeatIntervalSeconds',
+  'staleThresholdSeconds',
+  'nightlyRestartEnabled',
+  'nightlyRestartTime',
+  'kioskLock',
+  'emergencySoundEnabled',
+]);
 
-  const changedKeys = Object.keys(check.sanitized).filter((k) => k !== 'timezone');
-  auditRepo.log(
-    'UPDATE_SETTINGS',
-    'Settings',
-    'APP_SETTINGS',
-    `Updated settings (${changedKeys.join(', ')}) and pushed config to ${pushedCount} screen(s)`
-  );
+// PUT update application settings (each section strictly gated)
+router.put(
+  '/',
+  authorize((p) => p.permissions.tabs.settings, 'You do not have permission to update settings.'),
+  (req: Request, res: Response) => {
+    const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const unknownKeys = Object.keys(rawBody).filter((k) => !ALLOWED_SETTINGS_KEYS.has(k));
+    if (unknownKeys.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Unknown or disallowed settings field(s): ${unknownKeys.join(', ')}`,
+      });
+    }
 
-  return res.json({
-    success: true,
-    settings: updated,
-    pushedScreens: pushedCount,
-  });
-});
+    const check = validateAppSettings(rawBody);
+    if (!check.valid || !check.sanitized) {
+      return res.status(400).json({ success: false, message: check.error || 'Invalid settings payload.' });
+    }
 
-// POST apply stale queue threshold to all existing screens (explicit admin confirmation action)
-router.post('/apply-stale-threshold', (req: Request, res: Response) => {
-  const rawThreshold = req.body?.staleThresholdSeconds ?? settingsRepo.getSettings().staleThresholdSeconds;
-  const check = validateAppSettings({ staleThresholdSeconds: rawThreshold });
-  if (!check.valid || check.sanitized?.staleThresholdSeconds === undefined) {
-    return res.status(400).json({ success: false, message: check.error || 'Invalid stale threshold.' });
+    const user = req.authUser!;
+    if (!user.isSuperAdmin) {
+      const s = check.sanitized;
+      const current = settingsRepo.getSettings();
+      const sActions = user.permissions.actions.settings;
+      const st = user.permissions.innerTabs.settings;
+
+      if (s.defaultAdDuration !== undefined && s.defaultAdDuration !== current.defaultAdDuration) {
+        if (!st.general || !sActions.editGeneral) {
+          return res.status(403).json({ success: false, message: 'No permission to change general ad duration.' });
+        }
+      }
+      if (
+        (s.hospitalName !== undefined && s.hospitalName !== current.hospitalName) ||
+        (s.hospitalBranch !== undefined && s.hospitalBranch !== current.hospitalBranch) ||
+        (s.supportPhone !== undefined && s.supportPhone !== current.supportPhone)
+      ) {
+        if (!st.hospital || !sActions.editHospitalInfo) {
+          return res.status(403).json({
+            success: false,
+            message: 'Hospital-wide branding permission required to change hospital information.',
+          });
+        }
+      }
+      if (
+        (s.heartbeatIntervalSeconds !== undefined && s.heartbeatIntervalSeconds !== current.heartbeatIntervalSeconds) ||
+        (s.nightlyRestartEnabled !== undefined && s.nightlyRestartEnabled !== current.nightlyRestartEnabled) ||
+        (s.nightlyRestartTime !== undefined && s.nightlyRestartTime !== current.nightlyRestartTime) ||
+        (s.kioskLock !== undefined && s.kioskLock !== current.kioskLock)
+      ) {
+        if (!st.tv || !sActions.editTvPolicy) {
+          return res.status(403).json({
+            success: false,
+            message: 'Hospital-wide TV policy permission required to change player policies.',
+          });
+        }
+      }
+      if (s.staleThresholdSeconds !== undefined && s.staleThresholdSeconds !== current.staleThresholdSeconds) {
+        if (!st.queue || !sActions.editQueueThreshold) {
+          return res.status(403).json({
+            success: false,
+            message: 'No permission to update default stale queue threshold.',
+          });
+        }
+      }
+      if (s.emergencySoundEnabled !== undefined && s.emergencySoundEnabled !== current.emergencySoundEnabled) {
+        if (!st.notifications || !sActions.editNotifications) {
+          return res.status(403).json({
+            success: false,
+            message: 'Hospital-wide notification permission required to change alert sound settings.',
+          });
+        }
+      }
+    }
+
+    const updated = settingsRepo.updateSettings(check.sanitized);
+    const pushedCount = pushConfigToAllScreens();
+
+    const changedKeys = Object.keys(check.sanitized).filter((k) => k !== 'timezone');
+    auditRepo.log(
+      'UPDATE_SETTINGS',
+      'Settings',
+      'APP_SETTINGS',
+      `Updated settings (${changedKeys.join(', ')}) and pushed config to ${pushedCount} screen(s)`
+    );
+
+    return res.json({
+      success: true,
+      settings: updated,
+      pushedScreens: pushedCount,
+    });
   }
+);
 
-  const threshold = check.sanitized.staleThresholdSeconds;
-  settingsRepo.updateSettings({ staleThresholdSeconds: threshold });
-  sqlite.prepare('UPDATE screens SET stale_threshold_seconds = ?').run(threshold);
-  const pushedCount = pushConfigToAllScreens();
+// POST apply stale queue threshold to all existing screens (hospital-wide action)
+router.post(
+  '/apply-stale-threshold',
+  authorize(
+    (p) =>
+      p.permissions.tabs.settings &&
+      p.permissions.innerTabs.settings.queue &&
+      p.permissions.actions.settings.applyStaleThresholdToAll,
+    'Hospital-wide permission required to apply stale threshold across all TVs.'
+  ),
+  (req: Request, res: Response) => {
+    const rawThreshold = req.body?.staleThresholdSeconds ?? settingsRepo.getSettings().staleThresholdSeconds;
+    const check = validateAppSettings({ staleThresholdSeconds: rawThreshold });
+    if (!check.valid || check.sanitized?.staleThresholdSeconds === undefined) {
+      return res.status(400).json({ success: false, message: check.error || 'Invalid stale threshold.' });
+    }
 
-  auditRepo.log(
-    'APPLY_STALE_THRESHOLD_ALL',
-    'Settings',
-    'APP_SETTINGS',
-    `Applied stale queue threshold (${threshold}s) to ${pushedCount} screen(s)`
-  );
+    const threshold = check.sanitized.staleThresholdSeconds;
+    settingsRepo.updateSettings({ staleThresholdSeconds: threshold });
+    sqlite.prepare('UPDATE screens SET stale_threshold_seconds = ?').run(threshold);
+    const pushedCount = pushConfigToAllScreens();
 
-  return res.json({
-    success: true,
-    staleThresholdSeconds: threshold,
-    updatedScreens: pushedCount,
-  });
-});
+    auditRepo.log(
+      'APPLY_STALE_THRESHOLD_ALL',
+      'Settings',
+      'APP_SETTINGS',
+      `Applied stale queue threshold (${threshold}s) to ${pushedCount} screen(s)`
+    );
 
-// POST change admin password and PIN (requires current password & PIN, invalidates other sessions)
-router.post('/change-credentials', (req: Request, res: Response) => {
+    return res.json({
+      success: true,
+      staleThresholdSeconds: threshold,
+      updatedScreens: pushedCount,
+    });
+  }
+);
+
+// POST change Super Admin password and PIN (strictly Super-Admin-only)
+router.post('/change-credentials', requireSuperAdmin, (req: Request, res: Response) => {
   const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
   const currentPin = req.body?.currentPin !== undefined && req.body?.currentPin !== null ? String(req.body.currentPin).trim() : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
@@ -145,7 +259,7 @@ router.post('/change-credentials', (req: Request, res: Response) => {
   const currentToken = authHeader?.startsWith('Bearer ')
     ? authHeader.slice(7)
     : (req.headers['x-admin-token'] as string);
-  const invalidatedCount = invalidateOtherAdminSessions(currentToken);
+  const invalidatedCount = invalidateOtherAdminSessions(currentToken, 'SUPER_ADMIN');
 
   auditRepo.log(
     'CHANGE_ADMIN_CREDENTIALS',

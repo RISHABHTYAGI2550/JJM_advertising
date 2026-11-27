@@ -13,13 +13,27 @@ import { EmergencyAnnouncements } from './pages/EmergencyAnnouncements';
 import { DeploymentReconciliation } from './pages/DeploymentReconciliation';
 import { SettingsPage } from './pages/Settings';
 import { FloorOverview } from './pages/FloorOverview';
+import { UsersPage } from './pages/UsersPage';
 import { Login } from './pages/Login';
 import { PublicDisplayView } from './pages/PublicDisplayView';
 import { PairScreenModal } from './components/PairScreenModal';
 import { ScreenDetailModal } from './components/ScreenDetailModal';
 import { OneClickGlobalModal } from './components/OneClickGlobalModal';
-import { Screen, Department, Floor, MediaItem, Playlist, Campaign, AuditLog, AppSettings } from './types';
-import { api, clearAdminToken, getAdminToken } from './services/api';
+import { PermissionProvider, usePermissions } from './context/PermissionContext';
+import {
+  Screen,
+  Department,
+  Floor,
+  MediaItem,
+  Playlist,
+  Campaign,
+  AuditLog,
+  AppSettings,
+  AuthUser,
+  PermissionRegistryEntry,
+  PermissionTemplateEntry,
+} from './types';
+import { api, clearAdminToken, getAdminToken, getStoredAuthUser, setStoredAuthUser } from './services/api';
 import { getSocket, disconnectSocket } from './services/socket';
 import {
   AdminPageId,
@@ -27,9 +41,16 @@ import {
   FloorOverviewTabId,
   ParsedAdminRoute,
   SettingsTabId,
+  UsersEditorTabId,
   buildAdminPath,
   parseAdminLocation,
 } from './utils/adminRoutes';
+import {
+  canAccessPage as checkCanAccessPage,
+  getAllowedInnerTabs as resolveAllowedInnerTabs,
+  getFirstAllowedRoute as resolveFirstAllowedRoute,
+  normalizePermissions,
+} from './utils/permissions';
 
 export const App: React.FC = () => {
   // Public Display Screen Route Check (e.g. /display/SCR-DOC038 or ?display=SCR-DOC038)
@@ -44,10 +65,21 @@ export const App: React.FC = () => {
     return params.get('display');
   });
 
-  // Verify an admin session token exists before showing the dashboard
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
       return !!getAdminToken();
+    } catch {
+      return false;
+    }
+  });
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getStoredAuthUser());
+  const [permissionRegistry, setPermissionRegistry] = useState<PermissionRegistryEntry[]>([]);
+  const [permissionTemplates, setPermissionTemplates] = useState<PermissionTemplateEntry[]>([]);
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | null>(null);
+  const [usersUnsavedChanges, setUsersUnsavedChanges] = useState(false);
+  const [authLoading, setAuthLoading] = useState<boolean>(() => {
+    try {
+      return !!getAdminToken() && !getStoredAuthUser();
     } catch {
       return false;
     }
@@ -59,8 +91,26 @@ export const App: React.FC = () => {
   const activeTab = route.page;
 
   const navigateTo = useCallback(
-    (page: AdminPageId, subTab?: string | null, options?: { replace?: boolean }) => {
-      const nextPath = buildAdminPath(page, subTab);
+    (
+      page: AdminPageId,
+      subTab?: string | null,
+      options?: { replace?: boolean; userId?: string | null; usersTab?: UsersEditorTabId | null; skipUnsavedGuard?: boolean }
+    ) => {
+      if (
+        !options?.skipUnsavedGuard &&
+        usersUnsavedChanges &&
+        route.page === 'users' &&
+        page !== 'users'
+      ) {
+        if (!window.confirm('You have unsaved permission changes. Leave without saving?')) {
+          return;
+        }
+        setUsersUnsavedChanges(false);
+      }
+      const nextPath = buildAdminPath(page, subTab, {
+        userId: options?.userId,
+        usersTab: options?.usersTab,
+      });
       const parsed = parseAdminLocation(nextPath);
       setRoute(parsed);
       if (typeof window !== 'undefined' && window.location.pathname !== parsed.canonicalPath) {
@@ -71,7 +121,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    []
+    [route.page, usersUnsavedChanges]
   );
 
   useEffect(() => {
@@ -94,6 +144,7 @@ export const App: React.FC = () => {
       window.history.replaceState(null, '', route.canonicalPath);
     }
   }, [displayScreenId, isAuthenticated, route]);
+
   const [screens, setScreens] = useState<Screen[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [floors, setFloors] = useState<Floor[]>([]);
@@ -111,6 +162,7 @@ export const App: React.FC = () => {
   const [selectedScreen, setSelectedScreen] = useState<Screen | null>(null);
 
   const fetchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFocusSyncRef = useRef<number>(0);
 
   const handleLogout = useCallback(() => {
     try {
@@ -118,67 +170,212 @@ export const App: React.FC = () => {
       clearAdminToken();
       disconnectSocket();
     } catch {}
+    setCurrentUser(null);
+    setPermissionRegistry([]);
+    setPermissionTemplates([]);
+    setAccessDeniedMessage(null);
+    setUsersUnsavedChanges(false);
+    setAuthLoading(false);
     setIsAuthenticated(false);
+    setScreens([]);
+    setDepartments([]);
+    setFloors([]);
+    setMedia([]);
+    setPlaylists([]);
+    setCampaigns([]);
+    setAuditLogs([]);
+    setAppSettings(null);
+    setHasActiveEmergency(false);
+    setIsPairModalOpen(false);
+    setIsGlobalModalOpen(false);
+    setSelectedScreen(null);
   }, []);
 
-
-  // Fetch all initial data
-  const fetchData = async () => {
+  const refreshAuthUser = useCallback(async (): Promise<AuthUser | null> => {
     try {
-      const [screensRes, deptsRes, floorsRes, mediaRes, plRes, campRes, auditRes, emRes, settingsRes] = await Promise.all([
-        api.get('/screens'),
-        api.get('/departments'),
-        api.get('/floors').catch(() => ({ data: { success: false } })),
-        api.get('/media'),
-        api.get('/playlists'),
-        api.get('/campaigns'),
-        api.get('/audit-logs'),
-        api.get('/emergency').catch(() => ({ data: { success: false } })),
-        api.get('/settings').catch(() => ({ data: { success: false } })),
-      ]);
-
-      if (screensRes.data.success) setScreens(screensRes.data.screens);
-      if (deptsRes.data.success) setDepartments(deptsRes.data.departments);
-      if (floorsRes.data?.success) setFloors(floorsRes.data.floors);
-      if (mediaRes.data.success) setMedia(mediaRes.data.media);
-      if (plRes.data.success) setPlaylists(plRes.data.playlists);
-      if (campRes.data.success) setCampaigns(campRes.data.campaigns);
-      if (auditRes.data.success) setAuditLogs(auditRes.data.logs);
-      if (settingsRes.data?.success && settingsRes.data.settings) {
-        setAppSettings(settingsRes.data.settings);
+      const res = await api.get('/auth/me');
+      if (res.data?.success && res.data.user) {
+        const u: AuthUser = {
+          ...res.data.user,
+          permissions: normalizePermissions(res.data.user.permissions),
+        };
+        setCurrentUser(u);
+        setStoredAuthUser(u);
+        if (Array.isArray(res.data.registry)) {
+          setPermissionRegistry(res.data.registry);
+        }
+        if (Array.isArray(res.data.templates)) {
+          setPermissionTemplates(res.data.templates);
+        }
+        return u;
       }
-      if (emRes.data?.success && emRes.data.announcement?.isActive) {
-        setHasActiveEmergency(true);
-      } else {
-        setHasActiveEmergency(false);
+    } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleLogout();
       }
-    } catch (err) {
-      console.error('Error fetching admin data:', err);
     }
-  };
+    return null;
+  }, [handleLogout]);
 
+  // Independent, fault-isolated endpoint fetching (a single 403 never breaks other sections or logs out)
+  const fetchData = useCallback(
+    async (userOverride?: AuthUser | null) => {
+      const activeUser = userOverride ?? currentUser;
+      if (!activeUser) return;
+
+      const sa = activeUser.isSuperAdmin;
+      const t = activeUser.permissions.tabs;
+      const f = activeUser.permissions.innerTabs.floorOverview;
+      const eAct = activeUser.permissions.actions.emergency;
+
+      const allowScreens = Boolean(
+        sa ||
+          t.screens ||
+          t.liveFeeds ||
+          t.reconciliation ||
+          t.dashboard ||
+          t.campaigns ||
+          activeUser.permissions.actions.header.tvStatusBadge ||
+          (t.floorOverview && f.overview) ||
+          (t.emergency && eAct.broadcastScoped)
+      );
+      const allowDepts = Boolean(
+        sa ||
+          t.departments ||
+          t.screens ||
+          t.liveFeeds ||
+          t.reconciliation ||
+          t.dashboard ||
+          t.campaigns ||
+          activeUser.permissions.actions.header.pairNewTvBtn ||
+          (t.floorOverview && (f.overview || f.editDepartments)) ||
+          (t.emergency && eAct.broadcastScoped)
+      );
+      const allowFloors = Boolean(sa || t.floorOverview || t.departments);
+      const allowMedia = Boolean(
+        sa ||
+          t.media ||
+          t.playlists ||
+          t.campaigns ||
+          activeUser.permissions.actions.header.broadcastAllTvsBtn ||
+          (t.dashboard &&
+            (activeUser.permissions.actions.dashboard.broadcastWidget ||
+              activeUser.permissions.actions.dashboard.oneClickBroadcastBtn))
+      );
+      const allowPlaylists = Boolean(sa || t.playlists || t.campaigns || t.departments);
+      const allowCampaigns = Boolean(sa || t.campaigns || t.dashboard || t.screens);
+      const allowAudit = Boolean(sa || t.audit);
+      const allowEmergency = Boolean(sa || t.emergency || t.dashboard || t.liveFeeds || t.screens);
+      const allowSettings = Boolean(sa || t.settings || t.media || t.campaigns || t.liveFeeds);
+
+      const loadOne = async (
+        enabled: boolean,
+        url: string,
+        onOk: (data: any) => void,
+        onClear?: () => void
+      ) => {
+        if (!enabled) {
+          onClear?.();
+          return;
+        }
+        try {
+          const res = await api.get(url);
+          if (res.data?.success) {
+            onOk(res.data);
+          }
+        } catch (err: any) {
+          const status = err?.response?.status;
+          if (status === 403) {
+            onClear?.();
+          }
+        }
+      };
+
+      await Promise.allSettled([
+        loadOne(allowScreens, '/screens', (d) => setScreens(d.screens || []), () => setScreens([])),
+        loadOne(allowDepts, '/departments', (d) => setDepartments(d.departments || []), () => setDepartments([])),
+        loadOne(allowFloors, '/floors', (d) => setFloors(d.floors || []), () => setFloors([])),
+        loadOne(allowMedia, '/media', (d) => setMedia(d.media || []), () => setMedia([])),
+        loadOne(allowPlaylists, '/playlists', (d) => setPlaylists(d.playlists || []), () => setPlaylists([])),
+        loadOne(allowCampaigns, '/campaigns', (d) => setCampaigns(d.campaigns || []), () => setCampaigns([])),
+        loadOne(allowAudit, '/audit-logs', (d) => setAuditLogs(d.logs || []), () => setAuditLogs([])),
+        loadOne(
+          allowEmergency,
+          '/emergency',
+          (d) => setHasActiveEmergency(Boolean(d.announcement?.isActive)),
+          () => setHasActiveEmergency(false)
+        ),
+        loadOne(
+          allowSettings,
+          '/settings',
+          (d) => {
+            if (d.settings) setAppSettings(d.settings);
+          },
+          () => setAppSettings(null)
+        ),
+      ]);
+    },
+    [currentUser]
+  );
+
+  // Global 401 & 403 listeners, live socket permission updates, and window focus re-validation
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    fetchData();
+    let cancelled = false;
+    (async () => {
+      if (!currentUser) setAuthLoading(true);
+      const freshUser = await refreshAuthUser();
+      if (!cancelled) {
+        setAuthLoading(false);
+        if (freshUser) {
+          await fetchData(freshUser);
+        }
+      }
+    })();
 
-    // Handle server-side auth expiry (401 from any API call)
     const handleAuthExpired = () => handleLogout();
+    const handleForbidden = (ev: Event) => {
+      const custom = ev as CustomEvent<string>;
+      setAccessDeniedMessage(custom.detail || 'You do not have access');
+    };
     window.addEventListener('jjm:auth:expired', handleAuthExpired);
+    window.addEventListener('jjm:auth:forbidden', handleForbidden);
 
-    // Setup real-time Socket.IO listeners
+    const syncOnFocus = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 2000) return;
+      lastFocusSyncRef.current = now;
+      const updated = await refreshAuthUser();
+      if (updated) {
+        await fetchData(updated);
+      }
+    };
+    window.addEventListener('focus', syncOnFocus);
+    document.addEventListener('visibilitychange', syncOnFocus);
+
     const socket = getSocket();
 
-    // Debounced full-refresh: screens:changed fires on every heartbeat (50+/min)
-    // Only trigger full re-fetch at most once every 2 seconds
     const debouncedFetch = () => {
       if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
-      fetchDebounceRef.current = setTimeout(() => { fetchData(); }, 2000);
+      fetchDebounceRef.current = setTimeout(() => {
+        fetchData();
+      }, 2000);
+    };
+
+    const handlePermissionsUpdated = async () => {
+      const updated = await refreshAuthUser();
+      if (updated) {
+        await fetchData(updated);
+      }
     };
 
     socket.on('screens:changed', debouncedFetch);
-    socket.on('floors:changed', fetchData);
-    socket.on('departments:changed', fetchData);
+    socket.on('floors:changed', () => fetchData());
+    socket.on('departments:changed', () => fetchData());
+    socket.on('auth:permissions_updated', handlePermissionsUpdated);
+    socket.on('auth:session_revoked', handleLogout);
 
     socket.on('screen:status_change', ({ screenId, status, healthStatus }) => {
       setScreens((prev) =>
@@ -204,22 +401,83 @@ export const App: React.FC = () => {
       );
     });
 
-    socket.on('emergency:broadcast', () => { setHasActiveEmergency(true); });
-    socket.on('emergency:dismiss', () => { setHasActiveEmergency(false); });
+    socket.on('emergency:broadcast', () => {
+      setHasActiveEmergency(true);
+    });
+    socket.on('emergency:dismiss', () => {
+      setHasActiveEmergency(false);
+    });
 
     return () => {
+      cancelled = true;
       window.removeEventListener('jjm:auth:expired', handleAuthExpired);
+      window.removeEventListener('jjm:auth:forbidden', handleForbidden);
+      window.removeEventListener('focus', syncOnFocus);
+      document.removeEventListener('visibilitychange', syncOnFocus);
       socket.off('screens:changed', debouncedFetch);
-      socket.off('floors:changed', fetchData);
-      socket.off('departments:changed', fetchData);
+      socket.off('floors:changed');
+      socket.off('departments:changed');
+      socket.off('auth:permissions_updated', handlePermissionsUpdated);
+      socket.off('auth:session_revoked', handleLogout);
       socket.off('screen:status_change');
       socket.off('screen:heartbeat_received');
       socket.off('emergency:broadcast');
       socket.off('emergency:dismiss');
       if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
     };
-  }, [isAuthenticated, handleLogout]);
+  }, [isAuthenticated, handleLogout, refreshAuthUser]);
 
+  // Immediately close any open global modal that is no longer permitted after live permission update
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.isSuperAdmin) return;
+
+    const a = currentUser.permissions.actions;
+    const canPairAny = Boolean(
+      (currentUser.permissions.tabs.screens && a.screens.pairNew) ||
+        a.header.pairNewTvBtn ||
+        (currentUser.permissions.tabs.dashboard && a.dashboard.pairNewTvBtn)
+    );
+    if (isPairModalOpen && !canPairAny) {
+      setIsPairModalOpen(false);
+    }
+
+    const canGlobalAny = Boolean(
+      (currentUser.permissions.tabs.campaigns && a.campaigns.globalBroadcast) ||
+        a.header.broadcastAllTvsBtn ||
+        (currentUser.permissions.tabs.dashboard && a.dashboard.oneClickBroadcastBtn)
+    );
+    if (isGlobalModalOpen && !canGlobalAny) {
+      setIsGlobalModalOpen(false);
+    }
+
+    if (selectedScreen) {
+      const canSeeDetail = Boolean(
+        (currentUser.permissions.tabs.screens && a.screens.viewDetail) ||
+          (currentUser.permissions.tabs.liveFeeds && a.liveFeeds.openScreenDetail) ||
+          (currentUser.permissions.tabs.dashboard && a.dashboard.screenManageLink)
+      );
+      if (!canSeeDetail || !screens.some((s) => s.id === selectedScreen.id)) {
+        setSelectedScreen(null);
+      }
+    }
+  }, [currentUser, screens, isPairModalOpen, isGlobalModalOpen, selectedScreen]);
+
+  // Guard active route & inner tab against currentUser permissions (redirect to first allowed page)
+  useEffect(() => {
+    if (displayScreenId || !isAuthenticated || !currentUser) return;
+    if (!checkCanAccessPage(currentUser, route.page)) {
+      const first = resolveFirstAllowedRoute(currentUser);
+      if (first) {
+        navigateTo(first.page, first.subTab, { replace: true, skipUnsavedGuard: true });
+      }
+      return;
+    }
+    const allowedInner = resolveAllowedInnerTabs(currentUser, route.page);
+    if (allowedInner.length > 0 && (!route.subTab || !allowedInner.includes(route.subTab))) {
+      navigateTo(route.page, allowedInner[0], { replace: true, skipUnsavedGuard: true });
+    }
+  }, [displayScreenId, isAuthenticated, currentUser, route, navigateTo]);
 
   // Standalone Public TV Display Route (Bypasses admin login)
   if (displayScreenId) {
@@ -227,10 +485,166 @@ export const App: React.FC = () => {
   }
 
   if (!isAuthenticated) {
-    return <Login onLoginSuccess={() => setIsAuthenticated(true)} />;
+    return (
+      <Login
+        onLoginSuccess={(loggedInUser) => {
+          if (loggedInUser) {
+            const normUser: AuthUser = {
+              ...loggedInUser,
+              permissions: normalizePermissions(loggedInUser.permissions),
+            };
+            setCurrentUser(normUser);
+            setStoredAuthUser(normUser);
+            setAuthLoading(false);
+            if (!checkCanAccessPage(normUser, route.page)) {
+              const first = resolveFirstAllowedRoute(normUser);
+              if (first) {
+                navigateTo(first.page, first.subTab, { replace: true, skipUnsavedGuard: true });
+              }
+            }
+          }
+          setIsAuthenticated(true);
+        }}
+      />
+    );
   }
 
-  const onlineScreensCount = screens.filter((s) => s.connectionStatus === 'online').length;
+  if (authLoading || !currentUser) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--bg-main)', color: 'var(--text-secondary)', fontSize: '14px' }}>
+        Verifying permissions...
+      </div>
+    );
+  }
+
+  const firstAllowed = resolveFirstAllowedRoute(currentUser);
+  if (!firstAllowed) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--bg-main)', padding: '24px' }}>
+        <div className="card" style={{ maxWidth: '420px', padding: '28px', textAlign: 'center' }}>
+          <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--dark)' }}>No access assigned. Contact your administrator</h2>
+          <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '8px', marginBottom: '18px' }}>
+            Signed in as <strong>{currentUser.email}</strong>. No pages have been granted to your account yet.
+          </p>
+          <button className="btn btn-primary" onClick={handleLogout}>Logout</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <PermissionProvider
+      user={currentUser}
+      registry={permissionRegistry}
+      templates={permissionTemplates}
+      accessDeniedMessage={accessDeniedMessage}
+      clearAccessDenied={() => setAccessDeniedMessage(null)}
+      logout={handleLogout}
+      refreshAuth={refreshAuthUser}
+    >
+      <AdminShell
+        activeTab={activeTab}
+        route={route}
+        navigateTo={navigateTo}
+        screens={screens}
+        departments={departments}
+        floors={floors}
+        media={media}
+        playlists={playlists}
+        campaigns={campaigns}
+        auditLogs={auditLogs}
+        appSettings={appSettings}
+        hasActiveEmergency={hasActiveEmergency}
+        isMobileOpen={isMobileOpen}
+        setIsMobileOpen={setIsMobileOpen}
+        isPairModalOpen={isPairModalOpen}
+        setIsPairModalOpen={setIsPairModalOpen}
+        isGlobalModalOpen={isGlobalModalOpen}
+        setIsGlobalModalOpen={setIsGlobalModalOpen}
+        selectedScreen={selectedScreen}
+        setSelectedScreen={setSelectedScreen}
+        permissionRegistry={permissionRegistry}
+        permissionTemplates={permissionTemplates}
+        setUsersUnsavedChanges={setUsersUnsavedChanges}
+        onRefresh={fetchData}
+      />
+    </PermissionProvider>
+  );
+};
+
+interface AdminShellProps {
+  activeTab: AdminPageId;
+  route: ParsedAdminRoute;
+  navigateTo: (
+    page: AdminPageId,
+    subTab?: string | null,
+    options?: { replace?: boolean; userId?: string | null; usersTab?: UsersEditorTabId | null; skipUnsavedGuard?: boolean }
+  ) => void;
+  screens: Screen[];
+  departments: Department[];
+  floors: Floor[];
+  media: MediaItem[];
+  playlists: Playlist[];
+  campaigns: Campaign[];
+  auditLogs: AuditLog[];
+  appSettings: AppSettings | null;
+  hasActiveEmergency: boolean;
+  isMobileOpen: boolean;
+  setIsMobileOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isPairModalOpen: boolean;
+  setIsPairModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isGlobalModalOpen: boolean;
+  setIsGlobalModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  selectedScreen: Screen | null;
+  setSelectedScreen: React.Dispatch<React.SetStateAction<Screen | null>>;
+  permissionRegistry: PermissionRegistryEntry[];
+  permissionTemplates: PermissionTemplateEntry[];
+  setUsersUnsavedChanges: React.Dispatch<React.SetStateAction<boolean>>;
+  onRefresh: () => void;
+}
+
+const AdminShell: React.FC<AdminShellProps> = ({
+  activeTab,
+  route,
+  navigateTo,
+  screens,
+  departments,
+  floors,
+  media,
+  playlists,
+  campaigns,
+  auditLogs,
+  appSettings,
+  hasActiveEmergency,
+  isMobileOpen,
+  setIsMobileOpen,
+  isPairModalOpen,
+  setIsPairModalOpen,
+  isGlobalModalOpen,
+  setIsGlobalModalOpen,
+  selectedScreen,
+  setSelectedScreen,
+  permissionRegistry,
+  permissionTemplates,
+  setUsersUnsavedChanges,
+  onRefresh,
+}) => {
+  const {
+    user: currentUser,
+    can,
+    canAccessPage,
+    accessDeniedMessage,
+    clearAccessDenied,
+    filterAllowedDepartments,
+    filterAllowedScreens,
+    filterAllowedMedia,
+    logout,
+  } = usePermissions();
+
+  const visibleScreens = filterAllowedScreens(screens);
+  const visibleDepartments = filterAllowedDepartments(departments);
+  const visibleMedia = filterAllowedMedia(media);
+  const onlineScreensCount = visibleScreens.filter((s) => s.connectionStatus === 'online').length;
 
   const getPageTitle = () => {
     switch (activeTab) {
@@ -258,6 +672,8 @@ export const App: React.FC = () => {
         return 'Hospital Audit Logs';
       case 'settings':
         return 'Platform Settings & Configuration';
+      case 'users':
+        return 'User Accounts & Access Control';
       default:
         return 'Hospital Overview';
     }
@@ -289,6 +705,8 @@ export const App: React.FC = () => {
         return 'Immutable operational log tracking TV pairings, emergency broadcasts, and queue updates.';
       case 'settings':
         return 'Configure hospital parameters, Android TV kiosk policies, and queue watchdog thresholds.';
+      case 'users':
+        return 'Create sub-user accounts and control every tab, feature, data item, and hospital-wide action.';
       default:
         return 'JJM Hospital Kashipur Central Signage Control Plane';
     }
@@ -304,11 +722,12 @@ export const App: React.FC = () => {
           setIsMobileOpen(false);
         }}
         onlineScreensCount={onlineScreensCount}
-        totalScreensCount={screens.length}
+        totalScreensCount={visibleScreens.length}
         hasActiveEmergency={hasActiveEmergency}
         hospitalName={appSettings?.hospitalName}
         hospitalBranch={appSettings?.hospitalBranch}
-        onLogout={handleLogout}
+        currentUser={currentUser}
+        onLogout={logout}
         isMobileOpen={isMobileOpen}
         onCloseMobile={() => setIsMobileOpen(false)}
       />
@@ -319,33 +738,65 @@ export const App: React.FC = () => {
           title={getPageTitle()}
           subtitle={getPageSubtitle()}
           onlineScreensCount={onlineScreensCount}
-          totalScreensCount={screens.length}
+          totalScreensCount={visibleScreens.length}
+          currentUser={currentUser}
           onOpenPairModal={() => setIsPairModalOpen(true)}
           onOpenGlobalAdModal={() => setIsGlobalModalOpen(true)}
-          onLogout={handleLogout}
+          onLogout={logout}
           onToggleMobileMenu={() => setIsMobileOpen((prev) => !prev)}
         />
 
+        {accessDeniedMessage && (
+          <div
+            role="alert"
+            style={{
+              margin: '12px 28px 0',
+              padding: '10px 14px',
+              borderRadius: 'var(--radius-sm)',
+              backgroundColor: 'var(--danger-subtle)',
+              border: '1px solid #F8C8CB',
+              color: 'var(--danger)',
+              fontSize: '13px',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
+          >
+            <span>You do not have access{accessDeniedMessage !== 'You do not have access' ? `: ${accessDeniedMessage}` : ''}</span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ fontSize: '11px', padding: '2px 8px' }}
+              onClick={clearAccessDenied}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <main style={{ flex: 1, overflowY: 'auto' }}>
-          {activeTab === 'dashboard' && (
+          {activeTab === 'dashboard' && canAccessPage('dashboard') && (
             <Dashboard
               screens={screens}
               departments={departments}
               media={media}
               campaigns={campaigns}
+              currentUser={currentUser}
               onSelectScreen={(s) => setSelectedScreen(s)}
               onOpenPairModal={() => setIsPairModalOpen(true)}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
               onNavigateToLiveFeeds={() => navigateTo('live-feeds')}
-              onRefresh={fetchData}
+              onRefresh={onRefresh}
             />
           )}
 
-          {activeTab === 'emergency' && (
-            <EmergencyAnnouncements screens={screens} onRefresh={fetchData} />
+          {activeTab === 'emergency' && canAccessPage('emergency') && (
+            <EmergencyAnnouncements screens={screens} currentUser={currentUser} onRefresh={onRefresh} />
           )}
 
-          {activeTab === 'live-feeds' && (
+          {activeTab === 'live-feeds' && canAccessPage('live-feeds') && (
             <LiveFeeds
               screens={screens}
               departments={departments}
@@ -355,61 +806,66 @@ export const App: React.FC = () => {
               hospitalName={appSettings?.hospitalName}
               hospitalBranch={appSettings?.hospitalBranch}
               supportPhone={appSettings?.supportPhone}
-              onRefresh={fetchData}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
               onSelectScreen={(s) => setSelectedScreen(s)}
             />
           )}
 
-          {activeTab === 'floor-overview' && (
+          {activeTab === 'floor-overview' && canAccessPage('floor-overview') && (
             <FloorOverview
               screens={screens}
               departments={departments}
               floors={floors}
-              onRefresh={fetchData}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
               activeTab={(route.subTab as FloorOverviewTabId) || 'overview'}
               onTabChange={(subTab) => navigateTo('floor-overview', subTab)}
             />
           )}
 
-          {activeTab === 'screens' && (
+          {activeTab === 'screens' && canAccessPage('screens') && (
             <ScreensPage
               screens={screens}
               departments={departments}
+              currentUser={currentUser}
               onSelectScreen={(s) => setSelectedScreen(s)}
               onOpenPairModal={() => setIsPairModalOpen(true)}
-              onRefreshScreens={fetchData}
+              onRefreshScreens={onRefresh}
             />
           )}
 
-          {activeTab === 'reconciliation' && (
-            <DeploymentReconciliation />
+          {activeTab === 'reconciliation' && canAccessPage('reconciliation') && (
+            <DeploymentReconciliation currentUser={currentUser} />
           )}
 
-          {activeTab === 'departments' && (
+          {activeTab === 'departments' && canAccessPage('departments') && (
             <DepartmentsPage
               departments={departments}
               floors={floors}
               screens={screens}
               playlists={playlists}
-              onRefresh={fetchData}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
               onNavigateToManageFloors={() => navigateTo('floor-overview', 'floors')}
             />
           )}
 
-          {activeTab === 'media' && (
+          {activeTab === 'media' && canAccessPage('media') && (
             <MediaLibraryPage
               media={media}
               defaultAdDuration={appSettings?.defaultAdDuration}
-              onRefresh={fetchData}
+              currentUser={currentUser}
+              onRefresh={onRefresh}
             />
           )}
 
-          {activeTab === 'playlists' && (
-            <PlaylistsPage playlists={playlists} media={media} onRefresh={fetchData} />
+          {activeTab === 'playlists' && canAccessPage('playlists') && (
+            <PlaylistsPage playlists={playlists} media={media} currentUser={currentUser} onRefresh={onRefresh} />
           )}
 
-          {activeTab === 'campaigns' && (
+          {activeTab === 'campaigns' && canAccessPage('campaigns') && (
             <CampaignsPage
               campaigns={campaigns}
               media={media}
@@ -417,20 +873,47 @@ export const App: React.FC = () => {
               screens={screens}
               playlists={playlists}
               defaultAdDuration={appSettings?.defaultAdDuration}
+              currentUser={currentUser}
               activeTab={(route.subTab as CampaignTabId) || 'active'}
               onTabChange={(subTab) => navigateTo('campaigns', subTab)}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
-              onRefresh={fetchData}
+              onRefresh={onRefresh}
             />
           )}
 
-          {activeTab === 'audit' && <AuditLogsPage logs={auditLogs} />}
+          {activeTab === 'audit' && canAccessPage('audit') && (
+            <AuditLogsPage logs={auditLogs} currentUser={currentUser} />
+          )}
 
-          {activeTab === 'settings' && (
+          {activeTab === 'settings' && canAccessPage('settings') && (
             <SettingsPage
               activeTab={(route.subTab as SettingsTabId) || 'general'}
               onTabChange={(subTab) => navigateTo('settings', subTab)}
-              onSettingsUpdated={fetchData}
+              onSettingsUpdated={onRefresh}
+              currentUser={currentUser}
+              departments={departments}
+              screens={screens}
+              media={media}
+              playlists={playlists}
+              campaigns={campaigns}
+            />
+          )}
+
+          {activeTab === 'users' && can('users.manage') && (
+            <UsersPage
+              selectedUserId={route.userId || null}
+              editorTab={(route.usersTab as UsersEditorTabId) || 'features'}
+              onNavigateUsers={(uid, tab) =>
+                navigateTo('users', null, { userId: uid, usersTab: tab, skipUnsavedGuard: true })
+              }
+              onDirtyChange={setUsersUnsavedChanges}
+              registry={permissionRegistry}
+              templates={permissionTemplates}
+              departments={departments}
+              screens={screens}
+              media={media}
+              playlists={playlists}
+              campaigns={campaigns}
             />
           )}
         </main>
@@ -440,25 +923,26 @@ export const App: React.FC = () => {
       <PairScreenModal
         isOpen={isPairModalOpen}
         onClose={() => setIsPairModalOpen(false)}
-        departments={departments}
-        onScreenPaired={fetchData}
+        departments={visibleDepartments}
+        onScreenPaired={onRefresh}
       />
 
       <ScreenDetailModal
         key={selectedScreen?.id || 'empty-screen'}
         screen={selectedScreen}
-        departments={departments}
+        departments={visibleDepartments}
         campaigns={campaigns}
+        currentUser={currentUser}
         isOpen={!!selectedScreen}
         onClose={() => setSelectedScreen(null)}
-        onRefreshList={fetchData}
+        onRefreshList={onRefresh}
       />
 
       <OneClickGlobalModal
         isOpen={isGlobalModalOpen}
         onClose={() => setIsGlobalModalOpen(false)}
-        mediaList={media}
-        onBroadcastSuccess={fetchData}
+        mediaList={visibleMedia}
+        onBroadcastSuccess={onRefresh}
       />
     </div>
   );

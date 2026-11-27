@@ -4,6 +4,14 @@ import { floorRepo, UNASSIGNED_FLOOR_LABEL } from '../db/repositories/floorRepos
 import { screenRepo } from '../db/repositories/screenRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { resolverService } from '../services/resolverService';
+import { authorize } from '../services/authService';
+import {
+  canViewDepartments,
+  canViewScreens,
+  filterDepartmentsForUser,
+  hasDepartmentAccess,
+} from '../services/permissions';
+import { emitAdminEvent } from '../services/socketPermissions';
 import { io } from '../server';
 import {
   DEFAULT_LEAVE_MESSAGE,
@@ -34,20 +42,106 @@ const resolveFloorSelection = (
   return { ok: false, message: 'Please select a valid floor or Unassigned.' };
 };
 
-router.get('/', (req: Request, res: Response) => {
-  const departments = departmentRepo.getAll();
-  return res.json({ success: true, departments });
-});
-
-router.get('/:id', (req: Request, res: Response) => {
-  const department = departmentRepo.getById(req.params.id);
-  if (!department) {
-    return res.status(404).json({ success: false, message: 'Department not found' });
+router.get(
+  '/',
+  authorize((p) => canViewDepartments(p), 'You do not have permission to view departments.'),
+  (req: Request, res: Response) => {
+    const departments = filterDepartmentsForUser(req.authUser!, departmentRepo.getAll());
+    return res.json({ success: true, departments });
   }
-  return res.json({ success: true, department });
-});
+);
 
-router.post('/', (req: Request, res: Response) => {
+const ALLOWED_DEPT_FIELDS = new Set([
+  'name',
+  'code',
+  'floorId',
+  'doctorName',
+  'description',
+  'defaultQueueUrl',
+  'defaultPlaylistId',
+  'scheduleEnabled',
+  'visitingDays',
+  'visitingSlots',
+  'offHoursTitle',
+  'offHoursMessage',
+  'leaveEnabled',
+  'leaveFrom',
+  'leaveTill',
+  'leaveTitle',
+  'leaveMessage',
+  'leaveShowTiming',
+  'leaveTimingText',
+  'status',
+]);
+
+router.get(
+  '/:id',
+  authorize(
+    (p, req) =>
+      (p.isSuperAdmin || p.permissions.actions.departments.viewDetail) &&
+      canViewDepartments(p) &&
+      hasDepartmentAccess(p, req.params.id),
+    'You do not have permission to view this department.'
+  ),
+  (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+    return res.json({ success: true, department });
+  }
+);
+
+router.post(
+  '/',
+  authorize(
+    (p) => p.permissions.tabs.departments && p.permissions.actions.departments.add,
+    'Hospital-wide add department permission is required.'
+  ),
+  (req: Request, res: Response) => {
+    const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const unknownFields = Object.keys(rawBody).filter((k) => !ALLOWED_DEPT_FIELDS.has(k));
+    if (unknownFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Unknown or disallowed field(s): ${unknownFields.join(', ')}`,
+      });
+    }
+
+    const user = req.authUser!;
+    if (!user.isSuperAdmin) {
+      const dActions = user.permissions.actions.departments;
+      if (!dActions.editBasicInfo) {
+        return res.status(403).json({
+          success: false,
+          message: 'Basic department fields permission is required to create a department.',
+        });
+      }
+      if (rawBody.doctorName && !dActions.editDoctorName) {
+        return res.status(403).json({ success: false, message: 'No permission to set Doctor Name.' });
+      }
+      if (rawBody.defaultQueueUrl && !dActions.editQueueUrl) {
+        return res.status(403).json({
+          success: false,
+          message: 'No permission to set Doctor OPD Queue URL.',
+        });
+      }
+      if (rawBody.floorId !== undefined && rawBody.floorId !== null && !dActions.changeFloor) {
+        return res.status(403).json({ success: false, message: 'No permission to assign department floor.' });
+      }
+      if (rawBody.scheduleEnabled && !dActions.editVisitingHours) {
+        return res.status(403).json({
+          success: false,
+          message: 'No permission to configure visiting hours.',
+        });
+      }
+      if (rawBody.leaveEnabled && !dActions.createEditLeave) {
+        return res.status(403).json({
+          success: false,
+          message: 'No permission to configure doctor leave.',
+        });
+      }
+    }
   const {
     name,
     code,
@@ -162,10 +256,8 @@ router.post('/', (req: Request, res: Response) => {
         `Created doctor leave for ${department.name} (${department.leaveFrom} to ${department.leaveTill})`
       );
     }
-    if (io) {
-      io.emit('departments:changed');
-      io.emit('floors:changed');
-    }
+    emitAdminEvent('departments:changed', undefined, (p) => canViewDepartments(p));
+    emitAdminEvent('floors:changed', undefined, (p) => p.permissions.tabs.floorOverview || canViewDepartments(p));
     return res.status(201).json({ success: true, department });
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || err?.message?.includes('UNIQUE constraint failed')) {
@@ -178,11 +270,145 @@ router.post('/', (req: Request, res: Response) => {
   }
 });
 
-router.patch('/:id', (req: Request, res: Response) => {
-  const current = departmentRepo.getById(req.params.id);
-  if (!current) {
-    return res.status(404).json({ success: false, message: 'Department not found' });
-  }
+router.patch(
+  '/:id',
+  authorize(
+    (p, req) => hasDepartmentAccess(p, req.params.id),
+    'This department is outside your permitted scope.'
+  ),
+  (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const unknownFields = Object.keys(body).filter((k) => !ALLOWED_DEPT_FIELDS.has(k));
+    if (unknownFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Unknown or disallowed field(s): ${unknownFields.join(', ')}`,
+      });
+    }
+
+    const current = departmentRepo.getById(req.params.id);
+    if (!current) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const user = req.authUser!;
+    if (!user.isSuperAdmin) {
+      const dActions = user.permissions.actions.departments;
+      const isFloorOverviewTab3Only =
+        Object.keys(body).length === 1 &&
+        Object.prototype.hasOwnProperty.call(body, 'floorId');
+
+      const canEditViaTab3 =
+        isFloorOverviewTab3Only &&
+        user.permissions.tabs.floorOverview &&
+        user.permissions.innerTabs.floorOverview.editDepartments &&
+        user.permissions.actions.floors.inlineChangeDepartmentFloor;
+
+      const hasAnyDeptEditPerm =
+        dActions.editBasicInfo ||
+        dActions.editDoctorName ||
+        dActions.editQueueUrl ||
+        dActions.changeFloor ||
+        dActions.editVisitingHours ||
+        dActions.createEditLeave ||
+        dActions.endLeave;
+
+      const canEditViaDeptPage = user.permissions.tabs.departments && hasAnyDeptEditPerm;
+
+      if (!canEditViaTab3 && !canEditViaDeptPage) {
+        return res.status(403).json({
+          success: false,
+          message: 'You do not have permission to edit this department.',
+        });
+      }
+
+      if (!canEditViaTab3) {
+        const basicChanged =
+          (typeof body.name === 'string' && body.name.trim() !== current.name) ||
+          (typeof body.code === 'string' && body.code.trim().toUpperCase() !== current.code) ||
+          (typeof body.description === 'string' && body.description.trim() !== (current.description || '')) ||
+          (body.status !== undefined && body.status !== current.status);
+
+        if (basicChanged && !dActions.editBasicInfo) {
+          return res.status(403).json({
+            success: false,
+            message: 'You do not have permission to modify basic department info.',
+          });
+        }
+        if (
+          typeof body.doctorName === 'string' &&
+          body.doctorName.trim() !== (current.doctorName || '') &&
+          !dActions.editDoctorName
+        ) {
+          return res.status(403).json({
+            success: false,
+            message: 'You do not have permission to edit the assigned Doctor Name.',
+          });
+        }
+        const queueChanged =
+          (typeof body.defaultQueueUrl === 'string' && body.defaultQueueUrl.trim() !== current.defaultQueueUrl) ||
+          (body.defaultPlaylistId !== undefined && (body.defaultPlaylistId || undefined) !== current.defaultPlaylistId);
+        if (queueChanged && !dActions.editQueueUrl) {
+          return res.status(403).json({
+            success: false,
+            message: 'You do not have permission to edit the Doctor OPD Queue URL.',
+          });
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(body, 'floorId') &&
+          (body.floorId || null) !== current.floorId &&
+          !dActions.changeFloor
+        ) {
+          return res.status(403).json({
+            success: false,
+            message: 'You do not have permission to change this department floor.',
+          });
+        }
+        const scheduleChanged =
+          (body.scheduleEnabled !== undefined && Boolean(body.scheduleEnabled) !== current.scheduleEnabled) ||
+          (body.visitingDays !== undefined && JSON.stringify(body.visitingDays) !== JSON.stringify(current.visitingDays)) ||
+          (body.visitingSlots !== undefined && JSON.stringify(body.visitingSlots) !== JSON.stringify(current.visitingSlots)) ||
+          (typeof body.offHoursTitle === 'string' && body.offHoursTitle.trim() !== current.offHoursTitle) ||
+          (typeof body.offHoursMessage === 'string' && body.offHoursMessage.trim() !== current.offHoursMessage);
+        if (scheduleChanged && !dActions.editVisitingHours) {
+          return res.status(403).json({
+            success: false,
+            message: 'You do not have permission to edit Visiting Hours.',
+          });
+        }
+
+        const leaveFieldsTouched =
+          body.leaveFrom !== undefined ||
+          body.leaveTill !== undefined ||
+          body.leaveTitle !== undefined ||
+          body.leaveMessage !== undefined ||
+          body.leaveShowTiming !== undefined ||
+          body.leaveTimingText !== undefined;
+
+        const isPureEndLeave =
+          body.leaveEnabled === false &&
+          !body.leaveTitle &&
+          !body.leaveMessage &&
+          !body.leaveTimingText &&
+          body.leaveShowTiming === undefined;
+
+        if (isPureEndLeave) {
+          if (!dActions.endLeave && !dActions.createEditLeave) {
+            return res.status(403).json({
+              success: false,
+              message: 'You do not have permission to end Doctor Leave.',
+            });
+          }
+        } else if (body.leaveEnabled !== undefined || leaveFieldsTouched) {
+          if (!dActions.createEditLeave) {
+            return res.status(403).json({
+              success: false,
+              message: 'You do not have permission to manage Doctor Leave.',
+            });
+          }
+        }
+      }
+    }
 
   const {
     name,
@@ -340,8 +566,8 @@ router.patch('/:id', (req: Request, res: Response) => {
         });
       }
     }
-    if (io && deptScreens.length > 0) {
-      io.emit('screens:changed');
+    if (deptScreens.length > 0) {
+      emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
     }
 
     if (leaveTouched) {
@@ -377,10 +603,8 @@ router.patch('/:id', (req: Request, res: Response) => {
       );
     }
 
-    if (io) {
-      io.emit('departments:changed');
-      io.emit('floors:changed');
-    }
+    emitAdminEvent('departments:changed', undefined, (p) => canViewDepartments(p));
+    emitAdminEvent('floors:changed', undefined, (p) => p.permissions.tabs.floorOverview || canViewDepartments(p));
 
     return res.json({ success: true, department });
   } catch (err: any) {
@@ -394,7 +618,16 @@ router.patch('/:id', (req: Request, res: Response) => {
   }
 });
 
-router.delete('/:id', (req: Request, res: Response) => {
+router.delete(
+  '/:id',
+  authorize(
+    (p, req) =>
+      p.permissions.tabs.departments &&
+      p.permissions.actions.departments.delete &&
+      hasDepartmentAccess(p, req.params.id),
+    'You do not have permission to delete this department.'
+  ),
+  (req: Request, res: Response) => {
   const department = departmentRepo.getById(req.params.id);
   if (!department) {
     return res.status(404).json({ success: false, message: 'Department not found' });
@@ -414,10 +647,8 @@ router.delete('/:id', (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Department not found' });
     }
     auditRepo.log('DELETE_DEPARTMENT', 'Department', req.params.id, `Deleted department ${department.name}`);
-    if (io) {
-      io.emit('departments:changed');
-      io.emit('floors:changed');
-    }
+    emitAdminEvent('departments:changed', undefined, (p) => canViewDepartments(p));
+    emitAdminEvent('floors:changed', undefined, (p) => p.permissions.tabs.floorOverview || canViewDepartments(p));
     return res.json({ success: true, message: 'Department deleted successfully' });
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || err?.message?.includes('FOREIGN KEY constraint failed')) {

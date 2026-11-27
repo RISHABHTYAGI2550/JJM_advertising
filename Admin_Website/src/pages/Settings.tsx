@@ -13,15 +13,24 @@ import {
   AlertCircle,
   RefreshCw,
   KeyRound,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api, getActiveBackendUrl } from '../services/api';
-import { AppSettings } from '../types';
+import { AppSettings, AuthUser, Campaign, Department, MediaItem, Playlist, Screen } from '../types';
 import { SettingsTabId } from '../utils/adminRoutes';
+import { usePermissions } from '../context/PermissionContext';
 
 interface SettingsPageProps {
   activeTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
   onSettingsUpdated?: () => void;
+  currentUser?: AuthUser | null;
+  departments?: Department[];
+  screens?: Screen[];
+  media?: MediaItem[];
+  playlists?: Playlist[];
+  campaigns?: Campaign[];
 }
 
 const getApiError = (err: any, fallback: string): string => {
@@ -33,6 +42,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onTabChange,
   onSettingsUpdated,
 }) => {
+  const { can, getAllowedInnerTabs } = usePermissions();
   const [internalTab, setInternalTab] = useState<SettingsTabId>('general');
   const activeTab = controlledTab ?? internalTab;
 
@@ -57,6 +67,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [nightlyRestartTime, setNightlyRestartTime] = useState('04:00');
   const [kioskLock, setKioskLock] = useState(true);
   const [emergencySoundEnabled, setEmergencySoundEnabled] = useState(true);
+  const [savedSnapshot, setSavedSnapshot] = useState<AppSettings | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -81,6 +92,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [confirmSubPassword, setConfirmSubPassword] = useState('');
+  const [showCurrPwd, setShowCurrPwd] = useState(false);
+  const [showCurrPin, setShowCurrPin] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showNewPin, setShowNewPin] = useState(false);
+  const [showConfirmPin, setShowConfirmPin] = useState(false);
+  const [showConfirmSubPwd, setShowConfirmSubPwd] = useState(false);
   const [changingCreds, setChangingCreds] = useState(false);
   const [credsFeedback, setCredsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -105,6 +123,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setNightlyRestartTime(s.nightlyRestartTime || '04:00');
     setKioskLock(Boolean(s.kioskLock));
     setEmergencySoundEnabled(Boolean(s.emergencySoundEnabled));
+    setSavedSnapshot(s);
   };
 
   const fetchSettings = useCallback(async () => {
@@ -140,18 +159,55 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSavedFeedback(null);
     setSaving(true);
     try {
-      const res = await api.put('/settings', {
-        hospitalName: hospitalName.trim(),
-        hospitalBranch: hospitalBranch.trim(),
-        supportPhone: supportPhone.trim(),
-        defaultAdDuration: Number(defaultDuration),
-        heartbeatIntervalSeconds: Number(heartbeatInterval),
-        staleThresholdSeconds: Number(staleThreshold),
-        nightlyRestartEnabled,
-        nightlyRestartTime,
-        kioskLock,
-        emergencySoundEnabled,
-      });
+      const payload: Record<string, any> = {};
+      if (can('settings.general.edit') && activeTab === 'general') {
+        if (!savedSnapshot || Number(defaultDuration) !== Number(savedSnapshot.defaultAdDuration)) {
+          payload.defaultAdDuration = Number(defaultDuration);
+        }
+      }
+      if (can('settings.hospital.edit') && activeTab === 'hospital') {
+        if (!savedSnapshot || hospitalName.trim() !== savedSnapshot.hospitalName) {
+          payload.hospitalName = hospitalName.trim();
+        }
+        if (!savedSnapshot || hospitalBranch.trim() !== savedSnapshot.hospitalBranch) {
+          payload.hospitalBranch = hospitalBranch.trim();
+        }
+        if (!savedSnapshot || supportPhone.trim() !== savedSnapshot.supportPhone) {
+          payload.supportPhone = supportPhone.trim();
+        }
+      }
+      if (can('settings.tv.edit') && activeTab === 'tv') {
+        if (!savedSnapshot || Number(heartbeatInterval) !== Number(savedSnapshot.heartbeatIntervalSeconds)) {
+          payload.heartbeatIntervalSeconds = Number(heartbeatInterval);
+        }
+        if (!savedSnapshot || nightlyRestartEnabled !== Boolean(savedSnapshot.nightlyRestartEnabled)) {
+          payload.nightlyRestartEnabled = nightlyRestartEnabled;
+        }
+        if (!savedSnapshot || nightlyRestartTime !== (savedSnapshot.nightlyRestartTime || '04:00')) {
+          payload.nightlyRestartTime = nightlyRestartTime;
+        }
+        if (!savedSnapshot || kioskLock !== Boolean(savedSnapshot.kioskLock)) {
+          payload.kioskLock = kioskLock;
+        }
+      }
+      if (can('settings.queue.edit') && activeTab === 'queue') {
+        if (!savedSnapshot || Number(staleThreshold) !== Number(savedSnapshot.staleThresholdSeconds)) {
+          payload.staleThresholdSeconds = Number(staleThreshold);
+        }
+      }
+      if (can('settings.notifications.edit') && activeTab === 'notifications') {
+        if (!savedSnapshot || emergencySoundEnabled !== Boolean(savedSnapshot.emergencySoundEnabled)) {
+          payload.emergencySoundEnabled = emergencySoundEnabled;
+        }
+      }
+
+      if (Object.keys(payload).length === 0) {
+        setSavedFeedback('No changes to save on this tab.');
+        setSaving(false);
+        return;
+      }
+
+      const res = await api.put('/settings', payload);
 
       if (!res.data?.success || !res.data.settings) {
         setSaveError(res.data?.message || 'Server rejected settings update.');
@@ -279,6 +335,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const handleChangeSubUserPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCredsFeedback(null);
+    if (newPassword.trim().length < 8) {
+      setCredsFeedback({ type: 'error', text: 'New password must be at least 8 characters.' });
+      return;
+    }
+    if (newPassword.trim() !== confirmSubPassword.trim()) {
+      setCredsFeedback({ type: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    setChangingCreds(true);
+    try {
+      const res = await api.post('/auth/change-password', {
+        currentPassword: currentPassword.trim(),
+        newPassword: newPassword.trim(),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmSubPassword('');
+      setCredsFeedback({
+        type: 'success',
+        text: res.data?.message || 'Your password has been updated.',
+      });
+    } catch (err: any) {
+      setCredsFeedback({
+        type: 'error',
+        text: getApiError(err, 'Failed to change password.'),
+      });
+    } finally {
+      setChangingCreds(false);
+    }
+  };
+
+  const allowedSettingsTabs = getAllowedInnerTabs('settings');
   const navItems = [
     { id: 'general', label: 'General', icon: Settings },
     { id: 'hospital', label: 'Hospital Information', icon: Building2 },
@@ -286,11 +377,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: 'queue', label: 'Queue Integration', icon: Clock },
     { id: 'network', label: 'Network & Backend', icon: Wifi },
     { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'users', label: 'Users & Roles', icon: Users },
     { id: 'security', label: 'Security & Auth', icon: Shield },
-  ];
+  ].filter((item) => allowedSettingsTabs.includes(item.id));
 
-  const isReadOnlyTab = activeTab === 'network' || activeTab === 'users' || activeTab === 'security';
+  const canEditCurrentTab =
+    (activeTab === 'general' && can('settings.general.edit')) ||
+    (activeTab === 'hospital' && can('settings.hospital.edit')) ||
+    (activeTab === 'tv' && can('settings.tv.edit')) ||
+    (activeTab === 'queue' && can('settings.queue.edit')) ||
+    (activeTab === 'notifications' && can('settings.notifications.edit'));
+  const canApplyStaleAll = can('settings.applyStaleThresholdToAll');
+  const canTestConnection = can('settings.network.test');
+  const canManageSecurity = can('settings.security.manage');
+
+  const isReadOnlyTab = activeTab === 'network' || activeTab === 'security';
   const calculatedOfflineThreshold = Math.max(60, 3 * Number(heartbeatInterval || 15));
 
   return (
@@ -602,31 +702,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       </span>
                     </div>
 
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--border)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '12px',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', maxWidth: '380px' }}>
-                        Push <strong>{staleThreshold}s</strong> to all existing TV screens, overwriting per-screen thresholds.
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={handleApplyStaleToAll}
-                        disabled={applyingThreshold}
+                    {canApplyStaleAll && (
+                      <div
+                        style={{
+                          padding: '12px 14px',
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          flexWrap: 'wrap',
+                        }}
                       >
-                        {applyingThreshold ? 'Applying...' : 'Apply to All Screens'}
-                      </button>
-                    </div>
+                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', maxWidth: '380px' }}>
+                          Push <strong>{staleThreshold}s</strong> to all existing TV screens, overwriting per-screen thresholds.
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleApplyStaleToAll}
+                          disabled={applyingThreshold}
+                        >
+                          {applyingThreshold ? 'Applying...' : 'Apply to All Screens'}
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -714,7 +816,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 )}
 
-                {!isReadOnlyTab && (
+                {!isReadOnlyTab && canEditCurrentTab && (
                   <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
                     <button type="submit" className="btn btn-primary" disabled={saving}>
                       <Save size={15} />
@@ -758,15 +860,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={handleTestConnection}
-                      disabled={testingConn}
-                    >
-                      <RefreshCw size={13} className={testingConn ? 'spin' : ''} />
-                      <span>{testingConn ? 'Testing...' : 'Test Connection'}</span>
-                    </button>
+                    {canTestConnection && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={handleTestConnection}
+                        disabled={testingConn}
+                      >
+                        <RefreshCw size={13} className={testingConn ? 'spin' : ''} />
+                        <span>{testingConn ? 'Testing...' : 'Test Connection'}</span>
+                      </button>
+                    )}
                   </div>
 
                   {connResult && (
@@ -797,50 +901,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </>
               )}
 
-              {activeTab === 'users' && (
+              {activeTab === 'security' && canManageSecurity && (
                 <>
                   <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: '12px' }}>
                     <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--dark)' }}>
-                      Administrator Account
+                      Security &amp; Super Admin Credentials
                     </h3>
                     <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                      Single admin account — multi-user roles are not configured in this system.
-                    </p>
-                  </div>
-
-                  <div
-                    style={{
-                      padding: '16px',
-                      backgroundColor: 'var(--bg-subtle)',
-                      borderRadius: 'var(--radius-sm)',
-                      border: '1px solid var(--border)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dark)' }}>{adminEmail}</div>
-                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                        Single admin account • Credentials source:{' '}
-                        <strong>{credentialSource === 'database' ? 'Database (scrypt hashes)' : 'Environment variables'}</strong>
-                      </div>
-                    </div>
-                    <span className="badge badge-purple">Signed In</span>
-                  </div>
-                </>
-              )}
-
-              {activeTab === 'security' && (
-                <>
-                  <div style={{ borderBottom: '1px solid var(--border)', paddingBottom: '12px' }}>
-                    <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--dark)' }}>
-                      Security & Admin Credentials
-                    </h3>
-                    <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                      Update the admin password and 6-digit PIN, and inspect verified platform security properties.
+                      Update the Super Admin password and 6-digit PIN, and inspect verified platform security properties.
                     </p>
                   </div>
 
@@ -889,68 +957,138 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">Current Password</label>
-                        <input
-                          type="password"
-                          className="form-input"
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          required
-                          autoComplete="current-password"
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showCurrPwd ? 'text' : 'password'}
+                            className="form-input"
+                            style={{ paddingRight: '38px' }}
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            required
+                            autoComplete="current-password"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowCurrPwd((v) => !v)}
+                            aria-label={showCurrPwd ? 'Hide current password' : 'Show current password'}
+                            aria-pressed={showCurrPwd}
+                            style={{ position: 'absolute', right: '10px', top: '9px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', padding: '2px' }}
+                          >
+                            {showCurrPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">Current 6-Digit PIN</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          className="form-input"
-                          value={currentPin}
-                          onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ''))}
-                          required
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showCurrPin ? 'text' : 'password'}
+                            inputMode="numeric"
+                            maxLength={6}
+                            className="form-input"
+                            style={{ paddingRight: '38px' }}
+                            value={currentPin}
+                            onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ''))}
+                            required
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowCurrPin((v) => !v)}
+                            aria-label={showCurrPin ? 'Hide current PIN' : 'Show current PIN'}
+                            aria-pressed={showCurrPin}
+                            style={{ position: 'absolute', right: '10px', top: '9px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', padding: '2px' }}
+                          >
+                            {showCurrPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">New Password (min 8 chars)</label>
-                        <input
-                          type="password"
-                          className="form-input"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          minLength={8}
-                          required
-                          autoComplete="new-password"
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showNewPwd ? 'text' : 'password'}
+                            className="form-input"
+                            style={{ paddingRight: '38px' }}
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            minLength={8}
+                            required
+                            autoComplete="new-password"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowNewPwd((v) => !v)}
+                            aria-label={showNewPwd ? 'Hide new password' : 'Show new password'}
+                            aria-pressed={showNewPwd}
+                            style={{ position: 'absolute', right: '10px', top: '9px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', padding: '2px' }}
+                          >
+                            {showNewPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">New 6-Digit PIN</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          className="form-input"
-                          value={newPin}
-                          onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-                          required
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showNewPin ? 'text' : 'password'}
+                            inputMode="numeric"
+                            maxLength={6}
+                            className="form-input"
+                            style={{ paddingRight: '38px' }}
+                            value={newPin}
+                            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+                            required
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowNewPin((v) => !v)}
+                            aria-label={showNewPin ? 'Hide new PIN' : 'Show new PIN'}
+                            aria-pressed={showNewPin}
+                            style={{ position: 'absolute', right: '10px', top: '9px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', padding: '2px' }}
+                          >
+                            {showNewPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">Confirm New PIN</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          className="form-input"
-                          value={confirmNewPin}
-                          onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, ''))}
-                          required
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showConfirmPin ? 'text' : 'password'}
+                            inputMode="numeric"
+                            maxLength={6}
+                            className="form-input"
+                            style={{ paddingRight: '38px' }}
+                            value={confirmNewPin}
+                            onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, ''))}
+                            required
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowConfirmPin((v) => !v)}
+                            aria-label={showConfirmPin ? 'Hide confirm PIN' : 'Show confirm PIN'}
+                            aria-pressed={showConfirmPin}
+                            style={{ position: 'absolute', right: '10px', top: '9px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', padding: '2px' }}
+                          >
+                            {showConfirmPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 

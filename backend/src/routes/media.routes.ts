@@ -4,8 +4,18 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { mediaRepo } from '../db/repositories/mediaRepository';
-import { auditRepo } from '../db/repositories/miscRepositories';
+import { auditRepo, playlistRepo } from '../db/repositories/miscRepositories';
+import { departmentRepo } from '../db/repositories/departmentRepository';
+import { campaignRepo } from '../db/repositories/campaignRepository';
+import { screenRepo } from '../db/repositories/screenRepository';
 import { settingsRepo } from '../db/repositories/settingsRepository';
+import { authorize } from '../services/authService';
+import {
+  canViewMedia,
+  filterMediaForUser,
+  findMediaOutOfScopeReason,
+  hasMediaAccess,
+} from '../services/permissions';
 
 const router = Router();
 
@@ -43,14 +53,25 @@ const upload = multer({
 });
 
 // GET all media items with manifest version
-router.get('/', (req: Request, res: Response) => {
-  const media = mediaRepo.getAll();
-  const manifestVersion = mediaRepo.getManifestVersion();
-  return res.json({ success: true, media, manifestVersion });
-});
+router.get(
+  '/',
+  authorize((p) => canViewMedia(p), 'You do not have permission to view media assets.'),
+  (req: Request, res: Response) => {
+    const media = filterMediaForUser(req.authUser!, mediaRepo.getAll());
+    const manifestVersion = mediaRepo.getManifestVersion();
+    return res.json({ success: true, media, manifestVersion });
+  }
+);
 
 // POST Upload media item with SHA-256 checksum calculation
-router.post('/', upload.single('file'), (req: Request, res: Response) => {
+router.post(
+  '/',
+  authorize(
+    (p) => p.permissions.tabs.media && p.permissions.actions.media.upload,
+    'You do not have permission to upload media assets.'
+  ),
+  upload.single('file'),
+  (req: Request, res: Response) => {
   const file = req.file;
   const { title, duration, tags, category, customUrl } = req.body;
 
@@ -94,6 +115,7 @@ router.post('/', upload.single('file'), (req: Request, res: Response) => {
     duration: duration ? parseInt(duration, 10) : settingsRepo.getSettings().defaultAdDuration,
     tags: tags ? (Array.isArray(tags) ? tags : tags.split(',').map((t: string) => t.trim())) : [],
     category: category || 'General',
+    createdBy: req.authUser!.userId,
   });
 
   auditRepo.log('UPLOAD_MEDIA', 'Media', media.id, `Uploaded ${media.title} (SHA-256: ${sha256Hash.substring(0, 8)}...)`);
@@ -101,10 +123,36 @@ router.post('/', upload.single('file'), (req: Request, res: Response) => {
 });
 
 // DELETE Media item
-router.delete('/:id', (req: Request, res: Response) => {
+router.delete(
+  '/:id',
+  authorize(
+    (p) => p.permissions.tabs.media && p.permissions.actions.media.delete,
+    'You do not have permission to delete this media asset.'
+  ),
+  (req: Request, res: Response) => {
+  const actor = req.authUser!;
   const media = mediaRepo.getById(req.params.id);
   if (!media) {
+    if (!actor.isSuperAdmin) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this media asset.' });
+    }
     return res.status(404).json({ success: false, message: 'Media not found' });
+  }
+
+  if (!hasMediaAccess(actor, media)) {
+    return res.status(403).json({ success: false, message: 'This media asset is outside your permitted scope.' });
+  }
+
+  const sharedReason = findMediaOutOfScopeReason(
+    actor,
+    media.id,
+    playlistRepo.getAll(),
+    departmentRepo.getAll(),
+    campaignRepo.getAll(),
+    screenRepo.getAll()
+  );
+  if (sharedReason) {
+    return res.status(403).json({ success: false, message: sharedReason });
   }
 
   // Remove physical file from disk

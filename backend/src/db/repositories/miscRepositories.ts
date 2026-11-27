@@ -1,5 +1,6 @@
 import { sqlite } from '../sqlite';
 import { Playlist, PairingSession, AuditLog } from '../../types';
+import { getRequestActorLabel } from '../../utils/requestContext';
 
 export class PlaylistRepository {
   public getAll(): Playlist[] {
@@ -17,14 +18,15 @@ export class PlaylistRepository {
     const createdAt = new Date().toISOString();
 
     sqlite.prepare(`
-      INSERT INTO playlists (id, name, description, items, is_default, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO playlists (id, name, description, items, is_default, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       p.name,
       p.description || '',
       JSON.stringify(p.items || []),
       p.isDefault ? 1 : 0,
+      p.createdBy || null,
       createdAt
     );
 
@@ -65,6 +67,7 @@ export class PlaylistRepository {
       description: r.description || '',
       items,
       isDefault: r.is_default === 1,
+      createdBy: r.created_by || null,
       createdAt: r.created_at,
     };
   }
@@ -123,13 +126,14 @@ export class AuditRepository {
   public log(action: string, entity: string, entityId: string, details: string, userId?: string): AuditLog {
     const id = `AUD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6)}`;
     const timestamp = new Date().toISOString();
+    const actor = userId || getRequestActorLabel() || null;
 
     sqlite.prepare(`
       INSERT INTO audit_logs (id, action, entity, entity_id, details, timestamp, user_id)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, action, entity, entityId, details, timestamp, userId || null);
+    `).run(id, action, entity, entityId, details, timestamp, actor);
 
-    return { id, action, entity, entityId, details, timestamp, userId };
+    return { id, action, entity, entityId, details, timestamp, userId: actor || undefined };
   }
 
   public getAll(limit = 100): AuditLog[] {

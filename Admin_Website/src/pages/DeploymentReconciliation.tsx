@@ -1,22 +1,38 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Layers,
-  RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
-  Tv,
-  ArrowUpRight,
-  Zap,
-} from 'lucide-react';
-import { Screen, Department } from '../types';
+import React, { useState, useEffect, useMemo } from 'react';
+import { RefreshCw, Zap } from 'lucide-react';
+import { AuthUser, Screen, Department } from '../types';
 import { api } from '../services/api';
 import { getSocket } from '../services/socket';
+import { usePermissions } from '../context/PermissionContext';
 
-export const DeploymentReconciliation: React.FC = () => {
-  const [screens, setScreens] = useState<Screen[]>([]);
-  const [departments, setDepartments] = useState<Department[]>([]);
+interface DeploymentReconciliationProps {
+  currentUser?: AuthUser | null;
+}
+
+export const DeploymentReconciliation: React.FC<DeploymentReconciliationProps> = () => {
+  const {
+    can,
+    canAny,
+    filterAllowedScreens,
+    filterAllowedDepartments,
+  } = usePermissions();
+  const canCheckTelemetry = can('reconciliation.telemetry.check');
+  const canSyncSingle = can('reconciliation.syncOne');
+  const canSyncAll = can('reconciliation.syncAll');
+  const canReadDepts = canAny(['departments.view', 'screens.view', 'floorOverview.view']);
+  const [rawScreens, setRawScreens] = useState<Screen[]>([]);
+  const [rawDepartments, setRawDepartments] = useState<Department[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingScreenId, setSyncingScreenId] = useState<string | null>(null);
+
+  const screens = useMemo(
+    () => filterAllowedScreens(rawScreens),
+    [filterAllowedScreens, rawScreens]
+  );
+  const departments = useMemo(
+    () => filterAllowedDepartments(rawDepartments),
+    [filterAllowedDepartments, rawDepartments]
+  );
 
   useEffect(() => {
     fetchData();
@@ -31,19 +47,19 @@ export const DeploymentReconciliation: React.FC = () => {
       socket.off('screen:heartbeat_received', fetchData);
       socket.off('screen:status_change', fetchData);
     };
-  }, []);
+  }, [canReadDepts]);
 
   const fetchData = async () => {
     try {
-      const [screensRes, deptsRes] = await Promise.all([
+      const [screensRes, deptsRes] = await Promise.allSettled([
         api.get('/screens'),
-        api.get('/departments'),
+        canReadDepts ? api.get('/departments') : Promise.resolve(null),
       ]);
-      if (screensRes.data.success) {
-        setScreens(screensRes.data.screens);
+      if (screensRes.status === 'fulfilled' && screensRes.value.data?.success) {
+        setRawScreens(screensRes.value.data.screens);
       }
-      if (deptsRes.data.success) {
-        setDepartments(deptsRes.data.departments);
+      if (deptsRes.status === 'fulfilled' && deptsRes.value?.data?.success) {
+        setRawDepartments(deptsRes.value.data.departments);
       }
     } catch (err) {
       console.error('Failed to fetch reconciliation metrics:', err);
@@ -107,19 +123,23 @@ export const DeploymentReconciliation: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', gap: '10px' }}>
-          <button className="btn btn-outline btn-sm" onClick={fetchData}>
-            <RefreshCw size={13} className={loading ? 'spin' : ''} />
-            <span>Check Telemetry</span>
-          </button>
+          {canCheckTelemetry && (
+            <button className="btn btn-outline btn-sm" onClick={fetchData}>
+              <RefreshCw size={13} className={loading ? 'spin' : ''} />
+              <span>Check Telemetry</span>
+            </button>
+          )}
 
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={handleSyncAllOutdated}
-            disabled={driftCount === 0}
-          >
-            <Zap size={14} />
-            <span>Batch Sync Outdated TVs ({driftCount})</span>
-          </button>
+          {canSyncAll && (
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={handleSyncAllOutdated}
+              disabled={driftCount === 0}
+            >
+              <Zap size={14} />
+              <span>Batch Sync Outdated TVs ({driftCount})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -186,13 +206,13 @@ export const DeploymentReconciliation: React.FC = () => {
               <th>Applied Config</th>
               <th>Manifest Version</th>
               <th>Last Heartbeat</th>
-              <th style={{ textAlign: 'right' }}>Action</th>
+              {canSyncSingle && <th style={{ textAlign: 'right' }}>Action</th>}
             </tr>
           </thead>
           <tbody>
             {screens.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
+                <td colSpan={canSyncSingle ? 8 : 7} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
                   No TV displays registered
                 </td>
               </tr>
@@ -242,17 +262,19 @@ export const DeploymentReconciliation: React.FC = () => {
                       </span>
                     </td>
 
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        className={isOutdated ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                        onClick={() => handleSyncScreen(screen.id)}
-                        disabled={syncingScreenId === screen.id}
-                        style={{ padding: '4px 10px', fontSize: '11px' }}
-                      >
-                        <RefreshCw size={11} className={syncingScreenId === screen.id ? 'spin' : ''} />
-                        <span>{isOutdated ? 'Force Sync' : 'Re-verify'}</span>
-                      </button>
-                    </td>
+                    {canSyncSingle && (
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          className={isOutdated ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                          onClick={() => handleSyncScreen(screen.id)}
+                          disabled={syncingScreenId === screen.id}
+                          style={{ padding: '4px 10px', fontSize: '11px' }}
+                        >
+                          <RefreshCw size={11} className={syncingScreenId === screen.id ? 'spin' : ''} />
+                          <span>{isOutdated ? 'Force Sync' : 'Re-verify'}</span>
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Building2,
   Plus,
@@ -14,10 +14,11 @@ import {
   Clock,
   CalendarOff,
 } from 'lucide-react';
-import { Department, Floor, Playlist, Screen } from '../types';
+import { AuthUser, Department, Floor, Playlist, Screen } from '../types';
 import { api } from '../services/api';
 import { DOCTOR_NOTICE_THEMES } from '../utils/doctorThemes';
 import { DepartmentFormModal } from '../components/DepartmentFormModal';
+import { usePermissions } from '../context/PermissionContext';
 import {
   DEFAULT_LEAVE_MESSAGE,
   DEFAULT_LEAVE_TITLE,
@@ -35,6 +36,7 @@ interface DepartmentsPageProps {
   floors: Floor[];
   screens: Screen[];
   playlists: Playlist[];
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
   onNavigateToManageFloors?: () => void;
 }
@@ -51,6 +53,36 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   onRefresh,
   onNavigateToManageFloors,
 }) => {
+  const {
+    can,
+    canAny,
+    filterAllowedDepartments,
+    filterAllowedScreens,
+    canAccessDepartment,
+  } = usePermissions();
+  const canCreateDept = can('departments.add');
+  const canEditDept = canAny([
+    'departments.basicInfo.edit',
+    'departments.doctorName.edit',
+    'departments.queueUrl.edit',
+    'departments.floor.change',
+    'departments.visitingTime.edit',
+  ]);
+  const canDeleteDept = can('departments.delete');
+  const canViewDeptDetail = can('departments.detail.view');
+  const canOpenQueueLink = can('departments.queueLink.open');
+  const canCreateEditLeave = can('departments.leave.edit');
+  const canEndLeave = canAny(['departments.leave.end', 'departments.leave.edit']);
+  const canLeaveSection = canCreateEditLeave || canEndLeave;
+
+  const visibleDepartments = useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+  const visibleScreens = useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [selectedDeptDetail, setSelectedDeptDetail] = useState<Department | null>(null);
@@ -74,8 +106,30 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (showAddModal && !canCreateDept) setShowAddModal(false);
+    if (editingDept && (!canEditDept || !canAccessDepartment(editingDept.id))) setEditingDept(null);
+    if (selectedDeptDetail && (!canViewDeptDetail || !canAccessDepartment(selectedDeptDetail.id))) {
+      setSelectedDeptDetail(null);
+    }
+    if (leaveDept && (!canCreateEditLeave || !canAccessDepartment(leaveDept.id))) {
+      setLeaveDept(null);
+      setLeaveError(null);
+    }
+  }, [
+    showAddModal,
+    canCreateDept,
+    editingDept,
+    canEditDept,
+    selectedDeptDetail,
+    canViewDeptDetail,
+    leaveDept,
+    canCreateEditLeave,
+    canAccessDepartment,
+  ]);
+
   const getDepartmentScreens = (deptId: string): Screen[] => {
-    return screens.filter((s) => s.departmentId === deptId);
+    return visibleScreens.filter((s) => s.departmentId === deptId);
   };
 
   const getAssignedPlaylistLabel = (dept: Department, deptScreens: Screen[]): string => {
@@ -321,10 +375,12 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           </p>
         </div>
 
-        <button className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={15} />
-          <span>Add Department</span>
-        </button>
+        {canCreateDept && (
+          <button className="btn btn-primary" onClick={openAddModal}>
+            <Plus size={15} />
+            <span>Add Department</span>
+          </button>
+        )}
       </div>
 
       {pageError && (
@@ -358,7 +414,7 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
       )}
 
       {/* Department Cards Grid */}
-      {departments.length === 0 ? (
+      {visibleDepartments.length === 0 ? (
         <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
           <Building2 size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
           <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
@@ -367,10 +423,12 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 16px' }}>
             Add a hospital department with its assigned doctor and HMS OPD queue URL to link TV displays.
           </p>
-          <button className="btn btn-primary btn-sm" onClick={openAddModal}>
-            <Plus size={14} />
-            <span>Add Department</span>
-          </button>
+          {canCreateDept && (
+            <button className="btn btn-primary btn-sm" onClick={openAddModal}>
+              <Plus size={14} />
+              <span>Add Department</span>
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -380,7 +438,7 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
             gap: '18px',
           }}
         >
-          {departments.map((dept) => {
+          {visibleDepartments.map((dept) => {
             const deptScreens = getDepartmentScreens(dept.id);
             const onlineCount = deptScreens.filter((s) => s.connectionStatus === 'online').length;
             const queueStatus = getQueueStatus(dept, deptScreens);
@@ -396,9 +454,9 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
               <div
                 key={dept.id}
                 className="card"
-                onClick={() => setSelectedDeptDetail(dept)}
+                onClick={() => { if (canViewDeptDetail) setSelectedDeptDetail(dept); }}
                 style={{
-                  cursor: 'pointer',
+                  cursor: canViewDeptDetail ? 'pointer' : 'default',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between',
@@ -512,121 +570,135 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                     </div>
 
                     {/* Doctor Leave Controls */}
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      style={{
-                        marginTop: '4px',
-                        paddingTop: '8px',
-                        borderTop: '1px solid var(--border)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '6px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontWeight: 600, color: 'var(--dark)' }}>On Leave</span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isLeaveToggleOn}
-                          onClick={(e) => handleLeaveToggleClick(dept, isLeaveToggleOn, e)}
-                          style={{
-                            width: '40px',
-                            height: '22px',
-                            borderRadius: '999px',
-                            border: 'none',
-                            padding: '2px',
-                            cursor: 'pointer',
-                            backgroundColor: isLeaveToggleOn ? 'var(--primary)' : '#CBD5E1',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: isLeaveToggleOn ? 'flex-end' : 'flex-start',
-                            transition: 'background-color 0.15s ease',
-                          }}
-                          title={isLeaveToggleOn ? 'Turn off to end leave immediately' : 'Schedule or activate doctor leave'}
-                        >
-                          <span
-                            style={{
-                              width: '18px',
-                              height: '18px',
-                              borderRadius: '50%',
-                              backgroundColor: '#FFFFFF',
-                              boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
-                            }}
-                          />
-                        </button>
-                      </div>
-
-                      {leaveState !== 'NONE' && (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                          <span
-                            className={`badge ${leaveState === 'ACTIVE' ? '' : 'badge-warning'}`}
-                            style={
-                              leaveState === 'ACTIVE'
-                                ? {
-                                    fontSize: '10px',
-                                    backgroundColor: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBg,
-                                    color: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeText,
-                                    border: `1px solid ${DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBorder}`,
-                                  }
-                                : { fontSize: '10px' }
-                            }
-                          >
-                            {leaveState === 'ACTIVE' && <CalendarOff size={10} />}
-                            {leaveState === 'ACTIVE'
-                              ? `On Leave till ${formatLeaveDateLabel(dept.leaveTill, false)}`
-                              : `Leave Scheduled from ${formatLeaveDateLabel(dept.leaveFrom, false)}`}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={(e) => openLeaveModal(dept, e)}
-                            style={{ padding: '2px 8px', fontSize: '11px' }}
-                          >
-                            Edit
-                          </button>
+                    {canLeaveSection && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          marginTop: '4px',
+                          paddingTop: '8px',
+                          borderTop: '1px solid var(--border)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontWeight: 600, color: 'var(--dark)' }}>On Leave</span>
+                          {(isLeaveToggleOn ? canEndLeave : canCreateEditLeave) && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isLeaveToggleOn}
+                              onClick={(e) => handleLeaveToggleClick(dept, isLeaveToggleOn, e)}
+                              style={{
+                                width: '40px',
+                                height: '22px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                padding: '2px',
+                                cursor: 'pointer',
+                                backgroundColor: isLeaveToggleOn ? 'var(--primary)' : '#CBD5E1',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: isLeaveToggleOn ? 'flex-end' : 'flex-start',
+                                transition: 'background-color 0.15s ease',
+                              }}
+                              title={isLeaveToggleOn ? 'Turn off to end leave immediately' : 'Schedule or activate doctor leave'}
+                            >
+                              <span
+                                style={{
+                                  width: '18px',
+                                  height: '18px',
+                                  borderRadius: '50%',
+                                  backgroundColor: '#FFFFFF',
+                                  boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                                }}
+                              />
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </div>
+
+                        {leaveState !== 'NONE' && (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                            <span
+                              className={`badge ${leaveState === 'ACTIVE' ? '' : 'badge-warning'}`}
+                              style={
+                                leaveState === 'ACTIVE'
+                                  ? {
+                                      fontSize: '10px',
+                                      backgroundColor: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBg,
+                                      color: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeText,
+                                      border: `1px solid ${DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBorder}`,
+                                    }
+                                  : { fontSize: '10px' }
+                              }
+                            >
+                              {leaveState === 'ACTIVE' && <CalendarOff size={10} />}
+                              {leaveState === 'ACTIVE'
+                                ? `On Leave till ${formatLeaveDateLabel(dept.leaveTill, false)}`
+                                : `Leave Scheduled from ${formatLeaveDateLabel(dept.leaveFrom, false)}`}
+                            </span>
+                            {canCreateEditLeave && (
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={(e) => openLeaveModal(dept, e)}
+                                style={{ padding: '2px 8px', fontSize: '11px' }}
+                              >
+                                Edit
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Action Buttons */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    paddingTop: '12px',
-                    borderTop: '1px solid var(--border)',
-                  }}
-                >
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => openEditModal(dept, e)}
-                      title="Edit Department"
-                    >
-                      <Edit2 size={13} />
-                    </button>
-
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleDelete(dept.id, dept.name, e)}
-                      title="Delete Department"
-                    >
-                      <Trash2 size={13} color="var(--danger)" />
-                    </button>
-                  </div>
-
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setSelectedDeptDetail(dept)}
+                {(canEditDept || canDeleteDept || canViewDeptDetail) && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingTop: '12px',
+                      borderTop: '1px solid var(--border)',
+                    }}
                   >
-                    <Sliders size={13} />
-                    <span>Manage</span>
-                  </button>
-                </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      {canEditDept && (
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => openEditModal(dept, e)}
+                          title="Edit Department"
+                        >
+                          <Edit2 size={13} />
+                        </button>
+                      )}
+
+                      {canDeleteDept && (
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => handleDelete(dept.id, dept.name, e)}
+                          title="Delete Department"
+                        >
+                          <Trash2 size={13} color="var(--danger)" />
+                        </button>
+                      )}
+                    </div>
+
+                    {canViewDeptDetail && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setSelectedDeptDetail(dept)}
+                      >
+                        <Sliders size={13} />
+                        <span>Manage</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -747,16 +819,18 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {selectedDeptDetail.defaultQueueUrl}
                     </span>
-                    <a
-                      href={selectedDeptDetail.defaultQueueUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-outline btn-sm"
-                      style={{ padding: '3px 8px', fontSize: '11px', flexShrink: 0, marginLeft: '8px' }}
-                    >
-                      <span>Visit</span>
-                      <ExternalLink size={11} />
-                    </a>
+                    {canOpenQueueLink && (
+                      <a
+                        href={selectedDeptDetail.defaultQueueUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-outline btn-sm"
+                        style={{ padding: '3px 8px', fontSize: '11px', flexShrink: 0, marginLeft: '8px' }}
+                      >
+                        <span>Visit</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
                   </div>
                 ) : (
                   <div

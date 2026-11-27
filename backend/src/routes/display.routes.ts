@@ -6,7 +6,8 @@ import { emergencyRepo } from '../db/repositories/emergencyRepository';
 import { resolverService } from '../services/resolverService';
 import { healthMonitor } from '../services/healthMonitor';
 import { settingsRepo } from '../db/repositories/settingsRepository';
-import { io } from '../server';
+import { canAccessScreenSocketTelemetry } from '../services/permissions';
+import { emitAdminEvent } from '../services/socketPermissions';
 import { ReconciliationResponse } from '../types';
 
 const router = Router();
@@ -119,8 +120,9 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
     deviceMetadata: mergedMetadata,
   });
 
-  if (io) {
-    io.emit('screen:heartbeat_received', {
+  emitAdminEvent(
+    'screen:heartbeat_received',
+    {
       screenId: screen.id,
       status: 'online',
       healthStatus,
@@ -128,8 +130,9 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
       targetConfigVersion: updatedScreen?.targetConfigVersion,
       currentContent,
       doctorStatus,
-    });
-  }
+    },
+    (p) => canAccessScreenSocketTelemetry(p, screen.id, screen.departmentId)
+  );
 
   return res.json({
     success: true,

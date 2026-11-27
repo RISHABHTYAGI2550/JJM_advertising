@@ -21,13 +21,15 @@ import {
   AlertTriangle,
   RefreshCw,
 } from 'lucide-react';
-import { Screen, Department } from '../types';
+import { AuthUser, Screen, Department } from '../types';
 import { api } from '../services/api';
 import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
+import { usePermissions } from '../context/PermissionContext';
 
 interface ScreensPageProps {
   screens: Screen[];
   departments: Department[];
+  currentUser?: AuthUser | null;
   onSelectScreen: (screen: Screen) => void;
   onOpenPairModal: () => void;
   onRefreshScreens: () => void;
@@ -41,6 +43,28 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
   onOpenPairModal,
   onRefreshScreens,
 }) => {
+  const {
+    can,
+    canAny,
+    filterAllowedScreens,
+    filterAllowedDepartments,
+    canAccessScreen,
+  } = usePermissions();
+  const canToggleViewMode = can('screens.viewMode.toggle');
+  const canPair = can('screens.pair');
+  const canViewDetail = can('screens.detail.view');
+  const canEditNameLoc = can('screens.nameLocation.edit');
+  const canEditDept = can('screens.department.edit');
+  const canEditQueue = can('screens.queueUrl.edit');
+  const canQuickEditModal = canEditNameLoc || canEditDept || canEditQueue;
+  const canTogglePause = can('screens.pause.toggle');
+  const canTogglePower = can('screens.power.toggle');
+  const canRestartPlayer = can('screens.cmd.restart');
+  const canTestPacket = canAny(['screens.perScreenEmergency', 'screens.cmd.testPacket']);
+  const canMinimizeApp = can('screens.cmd.minimizeApp');
+  const canBringFront = can('screens.cmd.bringToFront');
+  const canOpenPublicLink = can('screens.publicLink.open');
+  const canDelete = can('screens.delete');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
@@ -55,18 +79,33 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
   const [editQueueUrl, setEditQueueUrl] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
+  const visibleScreens = React.useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
+  const visibleDepartments = React.useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+
+  React.useEffect(() => {
+    if (editingScreen && (!canQuickEditModal || !canAccessScreen(editingScreen))) {
+      setEditingScreen(null);
+    }
+  }, [editingScreen, canQuickEditModal, canAccessScreen]);
+
   // Statistics
-  const totalScreens = screens.length;
-  const onlineScreens = screens.filter((s) => s.connectionStatus === 'online').length;
+  const totalScreens = visibleScreens.length;
+  const onlineScreens = visibleScreens.filter((s) => s.connectionStatus === 'online').length;
   const offlineScreens = totalScreens - onlineScreens;
-  const needsAttention = screens.filter(
+  const needsAttention = visibleScreens.filter(
     (s) => s.healthStatus === 'UPDATE_REQUIRED' || s.healthStatus === 'QUEUE_STALE' || s.connectionStatus === 'offline'
   ).length;
 
   // Extract unique doctors from queue URLs or names for doctor filter
   const doctorList = Array.from(
     new Set(
-      screens
+      visibleScreens
         .map((s) => {
           const match = s.queueUrl?.match(/DOC\d+/i) || s.name.match(/Doctor\s*\d+|Dr\.\s*\w+/i);
           return match ? match[0] : null;
@@ -76,7 +115,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
   );
 
   // Filtered screens
-  const filteredScreens = screens.filter((screen) => {
+  const filteredScreens = visibleScreens.filter((screen) => {
     const matchesSearch =
       screen.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       screen.location.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -114,16 +153,26 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
     if (!editingScreen) return;
     setEditSaving(true);
     try {
-      await api.patch(`/screens/${editingScreen.id}`, {
-        name: editName,
-        location: editLocation,
-        departmentId: editDepartmentId,
-        queueUrl: editQueueUrl,
-      });
+      const payload: Record<string, any> = {};
+      if (canEditNameLoc) {
+        if (editName !== editingScreen.name) payload.name = editName;
+        if (editLocation !== editingScreen.location) payload.location = editLocation;
+      }
+      if (canEditDept && editDepartmentId !== editingScreen.departmentId) {
+        payload.departmentId = editDepartmentId;
+      }
+      if (canEditQueue && editQueueUrl !== (editingScreen.queueUrl || '')) {
+        payload.queueUrl = editQueueUrl;
+      }
+      if (Object.keys(payload).length === 0) {
+        setEditingScreen(null);
+        return;
+      }
+      await api.patch(`/screens/${editingScreen.id}`, payload);
       setEditingScreen(null);
       onRefreshScreens();
     } catch (err: any) {
-      alert(`Failed to save screen settings: ${err.message}`);
+      alert(`Failed to save screen settings: ${err.response?.data?.message || err.message}`);
     } finally {
       setEditSaving(false);
     }
@@ -257,10 +306,12 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           </p>
         </div>
 
-        <button className="btn btn-primary" onClick={onOpenPairModal}>
-          <Plus size={15} />
-          <span>Pair New TV</span>
-        </button>
+        {canPair && (
+          <button className="btn btn-primary" onClick={onOpenPairModal}>
+            <Plus size={15} />
+            <span>Pair New TV</span>
+          </button>
+        )}
       </div>
 
       {/* Top Statistics Cards (4 Cards) */}
@@ -336,7 +387,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
             onChange={(e) => setSelectedDept(e.target.value)}
           >
             <option value="all">All Departments</option>
-            {departments.map((d) => (
+            {visibleDepartments.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
               </option>
@@ -374,6 +425,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           )}
 
           {/* View Mode Switcher: Grid vs Table */}
+          {canToggleViewMode && (
           <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}>
             <button
               onClick={() => setViewMode('grid')}
@@ -403,6 +455,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
               <List size={16} />
             </button>
           </div>
+          )}
         </div>
       </div>
 
@@ -437,10 +490,10 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
               <div
                 key={screen.id}
                 className="card"
-                onClick={() => onSelectScreen(screen)}
+                onClick={() => { if (canViewDetail) onSelectScreen(screen); }}
                 style={{
                   padding: '18px',
-                  cursor: 'pointer',
+                  cursor: canViewDetail ? 'pointer' : 'default',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between',
@@ -564,92 +617,112 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                   }}
                 >
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleOpenEdit(screen, e)}
-                      title="Edit Screen Details"
-                    >
-                      <Edit2 size={13} />
-                    </button>
+                    {canQuickEditModal && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleOpenEdit(screen, e)}
+                        title="Edit Screen Details"
+                      >
+                        <Edit2 size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleTogglePause(screen.id, e)}
-                      title={isPaused ? 'Resume Playback' : 'Pause Playback'}
-                    >
-                      {isPaused ? <Play size={13} color="var(--success)" /> : <Pause size={13} color="var(--warning)" />}
-                    </button>
+                    {canTogglePause && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleTogglePause(screen.id, e)}
+                        title={isPaused ? 'Resume Playback' : 'Pause Playback'}
+                      >
+                        {isPaused ? <Play size={13} color="var(--success)" /> : <Pause size={13} color="var(--warning)" />}
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleTogglePower(screen, e)}
-                      title={isPowerOff ? 'Power ON Display' : 'Power OFF Standby'}
-                    >
-                      <Power size={13} color={isPowerOff ? 'var(--danger)' : 'var(--text-secondary)'} />
-                    </button>
+                    {canTogglePower && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleTogglePower(screen, e)}
+                        title={isPowerOff ? 'Power ON Display' : 'Power OFF Standby'}
+                      >
+                        <Power size={13} color={isPowerOff ? 'var(--danger)' : 'var(--text-secondary)'} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        window.open(`/display/${screen.id}`, '_blank');
-                      }}
-                      title="Open Live TV Display URL"
-                    >
-                      <ExternalLink size={13} color="var(--primary)" />
-                    </button>
+                    {canOpenPublicLink && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.open(`/display/${screen.id}`, '_blank');
+                        }}
+                        title="Open Live TV Display URL"
+                      >
+                        <ExternalLink size={13} color="var(--primary)" />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleRestartScreen(screen, e)}
-                      title="Reboot TV Player"
-                    >
-                      <RotateCcw size={13} />
-                    </button>
+                    {canRestartPlayer && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleRestartScreen(screen, e)}
+                        title="Reboot TV Player"
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleTestScreen(screen, e)}
-                      title="Send Test Packet"
-                    >
-                      <Radio size={13} />
-                    </button>
+                    {canTestPacket && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleTestScreen(screen, e)}
+                        title="Send Test Packet"
+                      >
+                        <Radio size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleCloseApp(screen, e)}
-                      title="Minimize TV App"
-                      style={{ color: 'var(--warning)', borderColor: 'var(--warning)' }}
-                    >
-                      <X size={13} />
-                    </button>
+                    {canMinimizeApp && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleCloseApp(screen, e)}
+                        title="Minimize TV App"
+                        style={{ color: 'var(--warning)', borderColor: 'var(--warning)' }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleOpenApp(screen, e)}
-                      title="Bring App to Foreground"
-                      style={{ color: 'var(--primary)', borderColor: 'var(--primary)' }}
-                    >
-                      <Maximize size={13} />
-                    </button>
+                    {canBringFront && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleOpenApp(screen, e)}
+                        title="Bring App to Foreground"
+                        style={{ color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                      >
+                        <Maximize size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleDeleteScreen(screen, e)}
-                      title="Delete TV from System"
-                      style={{ color: 'var(--danger)', borderColor: 'rgba(239,68,68,0.3)' }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {canDelete && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleDeleteScreen(screen, e)}
+                        title="Delete TV from System"
+                        style={{ color: 'var(--danger)', borderColor: 'rgba(239,68,68,0.3)' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
 
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => onSelectScreen(screen)}
-                  >
-                    <Sliders size={13} />
-                    <span>Control</span>
-                  </button>
+                  {canViewDetail && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => onSelectScreen(screen)}
+                    >
+                      <Sliders size={13} />
+                      <span>Control</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -678,7 +751,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                 const isOnline = screen.connectionStatus === 'online';
 
                 return (
-                  <tr key={screen.id} onClick={() => onSelectScreen(screen)} style={{ cursor: 'pointer' }}>
+                  <tr key={screen.id} onClick={() => { if (canViewDetail) onSelectScreen(screen); }} style={{ cursor: canViewDetail ? 'pointer' : 'default' }}>
                     <td>
                       <span className={`badge ${isOnline ? 'badge-online' : 'badge-offline'}`}>
                         <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />
@@ -730,38 +803,46 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                     </td>
                     <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'inline-flex', gap: '6px' }}>
-                        <button
-                          className="btn btn-outline btn-sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            window.open(`/display/${screen.id}`, '_blank');
-                          }}
-                          title="Launch Public TV Display"
-                        >
-                          <ExternalLink size={13} color="var(--primary)" />
-                        </button>
-                        <button
-                          className="btn btn-outline btn-sm"
-                          onClick={(e) => handleOpenEdit(screen, e)}
-                          title="Edit"
-                        >
-                          <Edit2 size={13} />
-                        </button>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => onSelectScreen(screen)}
-                        >
-                          <Sliders size={13} />
-                          <span>Control</span>
-                        </button>
-                        <button
-                          className="btn btn-outline btn-sm"
-                          onClick={(e) => handleDeleteScreen(screen, e)}
-                          title="Delete TV from System"
-                          style={{ color: 'var(--danger)', borderColor: 'rgba(239,68,68,0.3)' }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {canOpenPublicLink && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              window.open(`/display/${screen.id}`, '_blank');
+                            }}
+                            title="Launch Public TV Display"
+                          >
+                            <ExternalLink size={13} color="var(--primary)" />
+                          </button>
+                        )}
+                        {canQuickEditModal && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => handleOpenEdit(screen, e)}
+                            title="Edit"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                        )}
+                        {canViewDetail && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => onSelectScreen(screen)}
+                          >
+                            <Sliders size={13} />
+                            <span>Control</span>
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => handleDeleteScreen(screen, e)}
+                            title="Delete TV from System"
+                            style={{ color: 'var(--danger)', borderColor: 'rgba(239,68,68,0.3)' }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -791,54 +872,61 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
 
             <form onSubmit={handleSaveEdit}>
               <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">TV Display Name</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    required
-                  />
-                </div>
+                {canEditNameLoc && (
+                  <>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">TV Display Name</label>
+                      <input
+                        type="text"
+                        className="form-input"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        required
+                      />
+                    </div>
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Location / Consultation Room</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={editLocation}
-                    onChange={(e) => setEditLocation(e.target.value)}
-                    required
-                  />
-                </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">Location / Consultation Room</label>
+                      <input
+                        type="text"
+                        className="form-input"
+                        value={editLocation}
+                        onChange={(e) => setEditLocation(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </>
+                )}
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Hospital Department</label>
-                  <select
-                    className="form-select"
-                    value={editDepartmentId}
-                    onChange={(e) => setEditDepartmentId(e.target.value)}
-                    required
-                  >
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {canEditDept && (
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Hospital Department</label>
+                    <select
+                      className="form-select"
+                      value={editDepartmentId}
+                      onChange={(e) => setEditDepartmentId(e.target.value)}
+                      required
+                    >
+                      {visibleDepartments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Doctor OPD Queue URL</label>
-                  <input
-                    type="url"
-                    className="form-input"
-                    value={editQueueUrl}
-                    onChange={(e) => setEditQueueUrl(e.target.value)}
-                    placeholder="https://hms.jjmhospitalkashipur.com/qd/DOC038"
-                    required
-                  />
+                {canEditQueue && (
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Doctor OPD Queue URL</label>
+                    <input
+                      type="url"
+                      className="form-input"
+                      value={editQueueUrl}
+                      onChange={(e) => setEditQueueUrl(e.target.value)}
+                      placeholder="https://hms.jjmhospitalkashipur.com/qd/DOC038"
+                      required
+                    />
                   {(() => {
                     const selectedEditDept = departments.find((d) => d.id === editDepartmentId);
                     if (!hasQueueUrlMismatch(editQueueUrl, selectedEditDept?.defaultQueueUrl) || !selectedEditDept) {
@@ -880,6 +968,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                     );
                   })()}
                 </div>
+                )}
               </div>
 
               <div className="modal-footer">

@@ -41,7 +41,37 @@ export function initDatabaseSchema() {
     -- Admin Auth Sessions (survives restarts)
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'SUPER_ADMIN',
+      role TEXT NOT NULL DEFAULT 'super_admin',
       created_at INTEGER NOT NULL
+    );
+
+    -- Sub-Users (created/managed exclusively by the single Super Admin)
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      can_change_own_password INTEGER NOT NULL DEFAULT 0,
+      permissions_version INTEGER NOT NULL DEFAULT 1,
+      permissions_json TEXT NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_nocase ON users(email COLLATE NOCASE);
+
+    -- Login Attempts / Lockout Tracker (5 wrong attempts -> 15-minute lock)
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      attempt_key TEXT PRIMARY KEY,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER,
+      updated_at INTEGER NOT NULL
     );
 
     -- Floors
@@ -164,6 +194,7 @@ export function initDatabaseSchema() {
       dimensions TEXT,
       tags TEXT,
       category TEXT,
+      created_by TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -174,6 +205,7 @@ export function initDatabaseSchema() {
       description TEXT,
       items TEXT NOT NULL, -- JSON array of PlaylistItem
       is_default INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -197,6 +229,7 @@ export function initDatabaseSchema() {
       start_time TEXT,
       end_time TEXT,
       status TEXT NOT NULL DEFAULT 'active',
+      created_by TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -286,6 +319,61 @@ export function initDatabaseSchema() {
   try {
     sqlite.exec("ALTER TABLE campaigns ADD COLUMN video_muted INTEGER NOT NULL DEFAULT 1;");
   } catch (e: any) {}
+
+  // Safe additive migration: created_by ownership columns for media, playlists, campaigns
+  for (const tbl of ['media', 'playlists', 'campaigns'] as const) {
+    try {
+      const cols = sqlite.prepare(`PRAGMA table_info(${tbl})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'created_by')) {
+        sqlite.exec(`ALTER TABLE ${tbl} ADD COLUMN created_by TEXT;`);
+      }
+    } catch (e: any) {
+      console.error(`Error adding created_by to ${tbl}:`, e.message);
+    }
+  }
+
+  // Safe additive migration for admin_sessions user tracking & one-time session reset
+  try {
+    const sessCols = sqlite.prepare("PRAGMA table_info(admin_sessions)").all() as Array<{ name: string }>;
+    const existingSessCols = new Set(sessCols.map((c) => c.name));
+    if (!existingSessCols.has('user_id')) {
+      sqlite.exec("ALTER TABLE admin_sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'SUPER_ADMIN';");
+    }
+    if (!existingSessCols.has('role')) {
+      sqlite.exec("ALTER TABLE admin_sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'super_admin';");
+    }
+    const sessMigDone = sqlite
+      .prepare("SELECT 1 FROM schema_migrations WHERE id = 'AUTH_SESSIONS_USER_MIGRATION_V1'")
+      .get();
+    if (!sessMigDone) {
+      sqlite.exec('DELETE FROM admin_sessions;');
+      sqlite
+        .prepare("INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES ('AUTH_SESSIONS_USER_MIGRATION_V1', ?)")
+        .run(new Date().toISOString());
+    }
+  } catch (e: any) {
+    console.error('Error migrating admin_sessions columns:', e.message);
+  }
+
+  // Safe additive migration for users table columns
+  try {
+    const userCols = sqlite.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
+    const existingUserCols = new Set(userCols.map((c) => c.name));
+    const userAlterStatements: Array<[string, string]> = [
+      ['status', "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active';"],
+      ['permissions_version', 'ALTER TABLE users ADD COLUMN permissions_version INTEGER NOT NULL DEFAULT 1;'],
+      ['failed_attempts', 'ALTER TABLE users ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;'],
+      ['locked_until', 'ALTER TABLE users ADD COLUMN locked_until INTEGER;'],
+      ['last_login_at', 'ALTER TABLE users ADD COLUMN last_login_at TEXT;'],
+    ];
+    for (const [colName, sql] of userAlterStatements) {
+      if (!existingUserCols.has(colName)) {
+        sqlite.exec(sql);
+      }
+    }
+  } catch (e: any) {
+    console.error('Error migrating users columns:', e.message);
+  }
 
   // Safe additive migrations for departments columns
   try {

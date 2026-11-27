@@ -5,6 +5,8 @@ import { auditRepo } from '../db/repositories/miscRepositories';
 import { io } from '../server';
 import { CommandType, DeviceCommand } from '../types';
 import { Logger } from './logger';
+import { canAccessScreenSocketTelemetry } from './permissions';
+import { emitAdminEvent } from './socketPermissions';
 
 export class CommandService {
   /**
@@ -51,12 +53,16 @@ export class CommandService {
       Logger.command('SENT', commandId, screenId, { room });
 
       // Notify Admin Command Center that command was dispatched
-      io.emit('command:status_updated', {
-        commandId: command.id,
-        screenId: screen.id,
-        status: 'SENT',
-        commandType: command.commandType,
-      });
+      emitAdminEvent(
+        'command:status_updated',
+        {
+          commandId: command.id,
+          screenId: screen.id,
+          status: 'SENT',
+          commandType: command.commandType,
+        },
+        (p) => canAccessScreenSocketTelemetry(p, screen.id, screen.departmentId)
+      );
     }
 
     auditRepo.log('DISPATCH_COMMAND', 'Screen', screen.id, `Dispatched ${commandType} (${commandId})`);
@@ -70,14 +76,17 @@ export class CommandService {
     const cmd = commandRepo.markReceived(commandId);
     if (cmd) {
       Logger.command('RECEIVED', commandId, screenId);
-      if (io) {
-        io.emit('command:status_updated', {
+      const scr = screenRepo.getById(cmd.screenId);
+      emitAdminEvent(
+        'command:status_updated',
+        {
           commandId: cmd.id,
           screenId: cmd.screenId,
           status: 'RECEIVED',
           commandType: cmd.commandType,
-        });
-      }
+        },
+        (p) => canAccessScreenSocketTelemetry(p, cmd.screenId, scr?.departmentId)
+      );
     }
     return cmd;
   }
@@ -89,14 +98,17 @@ export class CommandService {
     const cmd = commandRepo.markApplied(commandId);
     if (cmd) {
       Logger.command('APPLIED', commandId, screenId);
-      if (io) {
-        io.emit('command:status_updated', {
+      const scr = screenRepo.getById(cmd.screenId);
+      emitAdminEvent(
+        'command:status_updated',
+        {
           commandId: cmd.id,
           screenId: cmd.screenId,
           status: 'APPLIED',
           commandType: cmd.commandType,
-        });
-      }
+        },
+        (p) => canAccessScreenSocketTelemetry(p, cmd.screenId, scr?.departmentId)
+      );
     }
     return cmd;
   }
@@ -117,16 +129,23 @@ export class CommandService {
         });
       }
 
-      if (io) {
-        io.emit('command:status_updated', {
+      const scr = screenRepo.getById(cmd.screenId);
+      emitAdminEvent(
+        'command:status_updated',
+        {
           commandId: cmd.id,
           screenId: cmd.screenId,
           status: 'ACKNOWLEDGED',
           commandType: cmd.commandType,
           resultPayload,
-        });
-        io.emit('screens:changed');
-      }
+        },
+        (p) => canAccessScreenSocketTelemetry(p, cmd.screenId, scr?.departmentId)
+      );
+      emitAdminEvent(
+        'screens:changed',
+        undefined,
+        (p) => canAccessScreenSocketTelemetry(p, cmd.screenId, scr?.departmentId)
+      );
 
       auditRepo.log('COMMAND_ACK', 'Screen', screenId, `Command ${cmd.commandType} (${commandId}) successfully acknowledged`);
     }
@@ -140,15 +159,18 @@ export class CommandService {
     const cmd = commandRepo.markFailed(commandId, errorMessage);
     if (cmd) {
       Logger.command('FAILED', commandId, screenId, { errorMessage });
-      if (io) {
-        io.emit('command:status_updated', {
+      const scr = screenRepo.getById(cmd.screenId);
+      emitAdminEvent(
+        'command:status_updated',
+        {
           commandId: cmd.id,
           screenId: cmd.screenId,
           status: 'FAILED',
           commandType: cmd.commandType,
           errorMessage,
-        });
-      }
+        },
+        (p) => canAccessScreenSocketTelemetry(p, cmd.screenId, scr?.departmentId)
+      );
       auditRepo.log('COMMAND_FAIL', 'Screen', screenId, `Command ${cmd.commandType} (${commandId}) FAILED: ${errorMessage}`);
     }
     return cmd;
@@ -159,8 +181,8 @@ export class CommandService {
    */
   public reapTimeouts(): void {
     const reaped = commandRepo.reapExpiredTimeouts(30000);
-    if (reaped > 0 && io) {
-      io.emit('commands:reaped', { reapedCount: reaped });
+    if (reaped > 0) {
+      emitAdminEvent('commands:reaped', { reapedCount: reaped }, (p) => p.permissions.tabs.screens || p.permissions.tabs.reconciliation);
     }
   }
 }

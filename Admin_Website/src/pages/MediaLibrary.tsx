@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image as ImageIcon,
   Upload,
@@ -13,12 +13,14 @@ import {
   Clock,
   Film,
 } from 'lucide-react';
-import { MediaItem } from '../types';
+import { AuthUser, MediaItem } from '../types';
 import { api, getBackendBaseUrl } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface MediaLibraryPageProps {
   media: MediaItem[];
   defaultAdDuration?: number;
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
 }
 
@@ -27,10 +29,24 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
   defaultAdDuration = 15,
   onRefresh,
 }) => {
+  const { can, filterAllowedMedia, canAccessMedia } = usePermissions();
+  const canUpload = can('media.upload');
+  const canPreview = can('media.preview');
+  const canDelete = can('media.delete');
   const [activeFilter, setActiveFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
+
+  const visibleMedia = useMemo(
+    () => filterAllowedMedia(media),
+    [filterAllowedMedia, media]
+  );
+
+  useEffect(() => {
+    if (showUploadModal && !canUpload) setShowUploadModal(false);
+    if (previewItem && (!canPreview || !canAccessMedia(previewItem))) setPreviewItem(null);
+  }, [showUploadModal, canUpload, previewItem, canPreview, canAccessMedia]);
 
   // Upload state
   const [title, setTitle] = useState('');
@@ -42,7 +58,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
   const [isUploading, setIsUploading] = useState(false);
 
   // Filtering
-  const filteredMedia = media.filter((item) => {
+  const filteredMedia = visibleMedia.filter((item) => {
     const matchesSearch = item.title.toLowerCase().includes(searchTerm.toLowerCase());
     if (!matchesSearch) return false;
 
@@ -116,16 +132,18 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
           </p>
         </div>
 
-        <button
-          className="btn btn-primary"
-          onClick={() => {
-            setDuration(defaultAdDuration);
-            setShowUploadModal(true);
-          }}
-        >
-          <Upload size={15} />
-          <span>Upload Media</span>
-        </button>
+        {canUpload && (
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setDuration(defaultAdDuration);
+              setShowUploadModal(true);
+            }}
+          >
+            <Upload size={15} />
+            <span>Upload Media</span>
+          </button>
+        )}
       </div>
 
       {/* Filter and Search Bar */}
@@ -173,10 +191,12 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '360px', margin: '4px auto 16px' }}>
             Upload high-resolution clinical advisory posters or department showcase videos.
           </p>
-          <button className="btn btn-primary btn-sm" onClick={() => setShowUploadModal(true)}>
-            <Upload size={14} />
-            <span>Upload First Asset</span>
-          </button>
+          {canUpload && (
+            <button className="btn btn-primary btn-sm" onClick={() => setShowUploadModal(true)}>
+              <Upload size={14} />
+              <span>Upload First Asset</span>
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -204,7 +224,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
               >
                 {/* Media Preview Box */}
                 <div
-                  onClick={() => setPreviewItem(item)}
+                  onClick={() => { if (canPreview) setPreviewItem(item); }}
                   style={{
                     position: 'relative',
                     width: '100%',
@@ -212,7 +232,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
                     backgroundColor: '#15131E',
                     borderRadius: 'var(--radius-sm)',
                     overflow: 'hidden',
-                    cursor: 'pointer',
+                    cursor: canPreview ? 'pointer' : 'default',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -303,33 +323,39 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
                 </div>
 
                 {/* Actions */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    paddingTop: '10px',
-                    borderTop: '1px solid var(--border)',
-                  }}
-                >
-                  <button
-                    className="btn btn-outline btn-sm"
-                    onClick={() => setPreviewItem(item)}
-                    style={{ fontSize: '12px' }}
+                {(canPreview || canDelete) && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingTop: '10px',
+                      borderTop: '1px solid var(--border)',
+                    }}
                   >
-                    <Eye size={13} />
-                    <span>Preview</span>
-                  </button>
+                    {canPreview ? (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => setPreviewItem(item)}
+                        style={{ fontSize: '12px' }}
+                      >
+                        <Eye size={13} />
+                        <span>Preview</span>
+                      </button>
+                    ) : <span />}
 
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={(e) => handleDelete(item.id, e)}
-                    title="Delete Media"
-                    style={{ color: 'var(--danger)' }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
+                    {canDelete && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={(e) => handleDelete(item.id, e)}
+                        title="Delete Media"
+                        style={{ color: 'var(--danger)' }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   Send,
@@ -11,11 +11,13 @@ import {
   Volume2,
   Languages,
 } from 'lucide-react';
-import { EmergencyAnnouncement, Screen, Department } from '../types';
+import { AuthUser, EmergencyAnnouncement, Screen, Department } from '../types';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface EmergencyAnnouncementsProps {
   screens: Screen[];
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
 }
 
@@ -23,14 +25,62 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   screens,
   onRefresh,
 }) => {
+  const { can, canAny, filterAllowedScreens, filterAllowedDepartments } = usePermissions();
+  const canBroadcastAll = can('emergency.broadcastAll');
+  const canBroadcastScoped = can('emergency.broadcastScoped');
+  const canSeverity = can('emergency.severityControls');
+  const canTargetScope = can('emergency.targetScopeControls');
+  const canDurationLang = can('emergency.durationControls');
+  const canAudio = can('emergency.audioControls');
+  const canSeeScreenBadge = canAny([
+    'screens.view',
+    'liveFeeds.view',
+    'emergency.broadcastScoped',
+    'emergency.broadcastAll',
+  ]);
+  const canLoadDepts = canAny([
+    'departments.view',
+    'emergency.broadcastScoped',
+    'emergency.broadcastAll',
+  ]);
+
+  const visibleScreens = useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
+
+  const defaultScope: 'ALL' | 'DEPARTMENT' | 'SCREEN' = canBroadcastAll ? 'ALL' : 'DEPARTMENT';
+
   const [activeAnnouncement, setActiveAnnouncement] = useState<EmergencyAnnouncement | null>(null);
+  const isActiveGlobal = Boolean(
+    activeAnnouncement &&
+      (activeAnnouncement.targetType === 'ALL' || activeAnnouncement.targetIds?.some((t) => t.toUpperCase() === 'ALL'))
+  );
+  const canDismiss = isActiveGlobal
+    ? can('emergency.dismissAll')
+    : canAny(['emergency.dismissScoped', 'emergency.dismissAll']);
   const [alertType, setAlertType] = useState<'critical' | 'warning' | 'info'>('critical');
   const [duration, setDuration] = useState<number>(30); // in seconds, 0 = manual
   const [language, setLanguage] = useState<'en' | 'hi' | 'both'>('both');
-  const [targetType, setTargetType] = useState<'ALL' | 'DEPARTMENT' | 'SCREEN'>('ALL');
+  const [targetType, setTargetType] = useState<'ALL' | 'DEPARTMENT' | 'SCREEN'>(defaultScope);
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [priority, setPriority] = useState<'critical' | 'high' | 'normal'>('critical');
   const [departments, setDepartments] = useState<Department[]>([]);
+
+  const visibleDepartments = useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+
+  useEffect(() => {
+    if (targetType === 'ALL' && !canBroadcastAll && canBroadcastScoped) {
+      setTargetType('DEPARTMENT');
+      setSelectedTargetIds([]);
+    } else if (targetType !== 'ALL' && !canBroadcastScoped && canBroadcastAll) {
+      setTargetType('ALL');
+      setSelectedTargetIds([]);
+    }
+  }, [targetType, canBroadcastAll, canBroadcastScoped]);
   const [playBeep, setPlayBeep] = useState<boolean>(true);
   const [useTts, setUseTts] = useState<boolean>(true);
 
@@ -56,6 +106,7 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   };
 
   const fetchDepartments = async () => {
+    if (!canLoadDepts) return;
     try {
       const res = await api.get('/departments');
       if (res.data.success) {
@@ -66,8 +117,10 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
 
   useEffect(() => {
     fetchActive();
-    fetchDepartments();
-  }, []);
+    if (canLoadDepts) {
+      fetchDepartments();
+    }
+  }, [canLoadDepts]);
 
   // Countdown timer for active announcement
   useEffect(() => {
@@ -176,32 +229,34 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              borderRadius: 'var(--radius-sm)',
-              backgroundColor: screens.length > 0 ? 'var(--success-subtle)' : 'var(--warning-subtle)',
-              border: `1px solid ${screens.length > 0 ? '#C4F0E1' : '#FCDFA7'}`,
-              fontSize: '12px',
-              fontWeight: 600,
-              color: screens.length > 0 ? '#0E805E' : '#A36B15',
-            }}
-          >
-            <span
+          {canSeeScreenBadge && (
+            <div
               style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                backgroundColor: screens.length > 0 ? 'var(--success)' : 'var(--warning)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: visibleScreens.length > 0 ? 'var(--success-subtle)' : 'var(--warning-subtle)',
+                border: `1px solid ${visibleScreens.length > 0 ? '#C4F0E1' : '#FCDFA7'}`,
+                fontSize: '12px',
+                fontWeight: 600,
+                color: visibleScreens.length > 0 ? '#0E805E' : '#A36B15',
               }}
-            />
-            <span>{screens.length} Connected Screens Ready</span>
-          </div>
+            >
+              <span
+                style={{
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '50%',
+                  backgroundColor: visibleScreens.length > 0 ? 'var(--success)' : 'var(--warning)',
+                }}
+              />
+              <span>{visibleScreens.length} Connected Screens Ready</span>
+            </div>
+          )}
 
-          {activeAnnouncement && (
+          {activeAnnouncement && canDismiss && (
             <button
               onClick={handleDismiss}
               className="btn btn-danger btn-sm"
@@ -232,6 +287,7 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
 
           <form onSubmit={handleBroadcast} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {/* 1. Alert Type */}
+            {canSeverity && (
             <div>
               <label className="form-label">Alert Severity Level</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
@@ -274,26 +330,31 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                 })}
               </div>
             </div>
+            )}
 
             {/* 2. Target Displays */}
+            {canTargetScope && (
             <div>
               <label className="form-label">Target Scope</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
-                {(['ALL', 'DEPARTMENT', 'SCREEN'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => {
-                      setTargetType(t);
-                      setSelectedTargetIds([]);
-                    }}
-                    className={targetType === t ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                  >
-                    {t === 'ALL' ? 'All TVs' : t === 'DEPARTMENT' ? 'Departments' : 'Selected TV'}
-                  </button>
-                ))}
+                {(['ALL', 'DEPARTMENT', 'SCREEN'] as const)
+                  .filter((t) => (t === 'ALL' ? canBroadcastAll : canBroadcastScoped))
+                  .map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        setTargetType(t);
+                        setSelectedTargetIds([]);
+                      }}
+                      className={targetType === t ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                    >
+                      {t === 'ALL' ? 'All TVs' : t === 'DEPARTMENT' ? 'Departments' : 'Selected TV'}
+                    </button>
+                  ))}
               </div>
             </div>
+            )}
 
             {targetType === 'DEPARTMENT' && (
               <div className="form-group" style={{ marginBottom: 0 }}>
@@ -306,10 +367,10 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                   overflowY: 'auto', 
                   backgroundColor: 'var(--bg-subtle)' 
                 }}>
-                  {departments.length === 0 && (
+                  {visibleDepartments.length === 0 && (
                     <div style={{ padding: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>No departments available</div>
                   )}
-                  {departments.map((d) => (
+                  {visibleDepartments.map((d) => (
                     <label 
                       key={d.id} 
                       style={{ 
@@ -352,10 +413,10 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                   overflowY: 'auto', 
                   backgroundColor: 'var(--bg-subtle)' 
                 }}>
-                  {screens.length === 0 && (
+                  {visibleScreens.length === 0 && (
                     <div style={{ padding: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>No screens available</div>
                   )}
-                  {screens.map((s) => (
+                  {visibleScreens.map((s) => (
                     <label 
                       key={s.id} 
                       style={{ 
@@ -389,7 +450,9 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
               </div>
             )}
 
-            {/* 3. Duration */}
+            {/* 3. Duration & 4. Language */}
+            {canDurationLang && (
+            <>
             <div>
               <label className="form-label">Display Duration</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(60px, 1fr))', gap: '6px' }}>
@@ -413,7 +476,6 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
               </div>
             </div>
 
-            {/* 4. Language Selection */}
             <div>
               <label className="form-label">Language Mode</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
@@ -434,10 +496,13 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                 ))}
               </div>
             </div>
+            </>
+            )}
 
             {/* Audio Settings */}
+            {canAudio && (
             <div>
-              <label className="form-label">Audio & Voice Options</label>
+              <label className="form-label">Audio &amp; Voice Options</label>
               <div style={{ display: 'flex', gap: '20px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
                   <input
@@ -459,6 +524,7 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                 </label>
               </div>
             </div>
+            )}
 
             {/* 5. Heading */}
             <div>
@@ -503,20 +569,22 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
             )}
 
             {/* Primary Action Button */}
-            <button
-              type="submit"
-              className="btn btn-danger btn-lg"
-              disabled={broadcasting}
-              style={{
-                width: '100%',
-                marginTop: '4px',
-                backgroundColor: alertType === 'critical' ? 'var(--danger)' : alertTheme.color,
-                borderColor: alertType === 'critical' ? 'var(--danger)' : alertTheme.color,
-              }}
-            >
-              <Send size={16} />
-              <span>{broadcasting ? 'Transmitting Alert...' : 'BROADCAST EMERGENCY'}</span>
-            </button>
+            {(targetType === 'ALL' ? canBroadcastAll : canBroadcastScoped) && (
+              <button
+                type="submit"
+                className="btn btn-danger btn-lg"
+                disabled={broadcasting}
+                style={{
+                  width: '100%',
+                  marginTop: '4px',
+                  backgroundColor: alertType === 'critical' ? 'var(--danger)' : alertTheme.color,
+                  borderColor: alertType === 'critical' ? 'var(--danger)' : alertTheme.color,
+                }}
+              >
+                <Send size={16} />
+                <span>{broadcasting ? 'Transmitting Alert...' : 'BROADCAST EMERGENCY'}</span>
+              </button>
+            )}
           </form>
         </div>
 

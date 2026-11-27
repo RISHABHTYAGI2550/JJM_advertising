@@ -5,9 +5,20 @@ import {
   FloorValidationError,
   floorRepo,
 } from '../db/repositories/floorRepository';
+import { departmentRepo } from '../db/repositories/departmentRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { resolverService } from '../services/resolverService';
+import { authorize } from '../services/authService';
+import {
+  canViewDepartments,
+  canViewFloors,
+  canViewScreens,
+  filterDepartmentsForUser,
+  filterFloorsForUser,
+  hasDepartmentAccess,
+} from '../services/permissions';
+import { emitAdminEvent } from '../services/socketPermissions';
 import { io } from '../server';
 
 const router = Router();
@@ -53,109 +64,169 @@ const handleFloorError = (res: Response, err: any, fallbackMessage: string) => {
   return res.status(500).json({ success: false, message: err?.message || fallbackMessage });
 };
 
-router.get('/', (_req: Request, res: Response) => {
-  const floors = floorRepo.getAll();
-  return res.json({ success: true, floors });
-});
-
-router.post('/', (req: Request, res: Response) => {
-  const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
-  try {
-    const floor = floorRepo.create(rawName);
-    auditRepo.log('CREATE_FLOOR', 'Floor', floor.id, `Created floor "${floor.name}"`);
-    if (io) {
-      io.emit('floors:changed');
-    }
-    return res.status(201).json({ success: true, floor });
-  } catch (err: any) {
-    return handleFloorError(res, err, 'Failed to create floor.');
+router.get(
+  '/',
+  authorize(
+    (p) => canViewFloors(p) || canViewDepartments(p),
+    'You do not have permission to view floors.'
+  ),
+  (req: Request, res: Response) => {
+    const actor = req.authUser!;
+    const visibleDepts = filterDepartmentsForUser(actor, departmentRepo.getAll());
+    const floors = filterFloorsForUser(actor, floorRepo.getAll(), visibleDepts);
+    return res.json({ success: true, floors });
   }
-});
+);
+
+router.post(
+  '/',
+  authorize(
+    (p) =>
+      p.permissions.tabs.floorOverview &&
+      p.permissions.innerTabs.floorOverview.manageFloors &&
+      p.permissions.actions.floors.create,
+    'You do not have permission to create floors.'
+  ),
+  (req: Request, res: Response) => {
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
+    try {
+      const floor = floorRepo.create(rawName);
+      auditRepo.log('CREATE_FLOOR', 'Floor', floor.id, `Created floor "${floor.name}"`);
+      emitAdminEvent(
+        'floors:changed',
+        undefined,
+        (p) => p.permissions.tabs.floorOverview || canViewDepartments(p)
+      );
+      return res.status(201).json({ success: true, floor });
+    } catch (err: any) {
+      return handleFloorError(res, err, 'Failed to create floor.');
+    }
+  }
+);
 
 // Must stay before /:id routes
-router.put('/reorder', (req: Request, res: Response) => {
-  const { floorIds } = req.body || {};
-  try {
-    const floors = floorRepo.reorder(floorIds);
-    auditRepo.log(
-      'REORDER_FLOORS',
-      'Floor',
-      'ALL',
-      `Reordered floors: ${floors.map((f) => f.name).join(' > ')}`
-    );
-    if (io) {
-      io.emit('floors:changed');
+router.put(
+  '/reorder',
+  authorize(
+    (p) =>
+      p.permissions.tabs.floorOverview &&
+      p.permissions.innerTabs.floorOverview.manageFloors &&
+      p.permissions.actions.floors.reorder,
+    'You do not have permission to reorder floors.'
+  ),
+  (req: Request, res: Response) => {
+    const { floorIds } = req.body || {};
+    try {
+      const floors = floorRepo.reorder(floorIds);
+      auditRepo.log(
+        'REORDER_FLOORS',
+        'Floor',
+        'ALL',
+        `Reordered floors: ${floors.map((f) => f.name).join(' > ')}`
+      );
+      emitAdminEvent(
+        'floors:changed',
+        undefined,
+        (p) => p.permissions.tabs.floorOverview || canViewDepartments(p)
+      );
+      return res.json({ success: true, floors });
+    } catch (err: any) {
+      return handleFloorError(res, err, 'Failed to reorder floors.');
     }
-    return res.json({ success: true, floors });
-  } catch (err: any) {
-    return handleFloorError(res, err, 'Failed to reorder floors.');
   }
-});
+);
 
-router.patch('/:id', (req: Request, res: Response) => {
-  const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
-  try {
-    const { floor, affectedDepartmentIds } = floorRepo.rename(req.params.id, rawName);
-    const updatedScreensCount = pushConfigUpdatesForDepartments(affectedDepartmentIds);
+router.patch(
+  '/:id',
+  authorize(
+    (p) =>
+      p.permissions.tabs.floorOverview &&
+      p.permissions.innerTabs.floorOverview.manageFloors &&
+      p.permissions.actions.floors.rename,
+    'You do not have permission to rename floors.'
+  ),
+  (req: Request, res: Response) => {
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
+    try {
+      const { floor, affectedDepartmentIds } = floorRepo.rename(req.params.id, rawName);
+      const updatedScreensCount = pushConfigUpdatesForDepartments(affectedDepartmentIds);
 
-    auditRepo.log(
-      'RENAME_FLOOR',
-      'Floor',
-      floor.id,
-      `Renamed floor to "${floor.name}" (${affectedDepartmentIds.length} department(s), ${updatedScreensCount} screen(s) updated)`
-    );
+      auditRepo.log(
+        'RENAME_FLOOR',
+        'Floor',
+        floor.id,
+        `Renamed floor to "${floor.name}" (${affectedDepartmentIds.length} department(s), ${updatedScreensCount} screen(s) updated)`
+      );
 
-    if (io) {
-      io.emit('floors:changed');
-      io.emit('departments:changed');
+      emitAdminEvent('floors:changed', undefined, (p) => p.permissions.tabs.floorOverview || canViewDepartments(p));
+      emitAdminEvent('departments:changed', undefined, (p) => canViewDepartments(p));
       if (updatedScreensCount > 0) {
-        io.emit('screens:changed');
+        emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
+      }
+      return res.json({ success: true, floor });
+    } catch (err: any) {
+      return handleFloorError(res, err, 'Failed to rename floor.');
+    }
+  }
+);
+
+router.delete(
+  '/:id',
+  authorize(
+    (p) =>
+      p.permissions.tabs.floorOverview &&
+      p.permissions.innerTabs.floorOverview.manageFloors &&
+      p.permissions.actions.floors.delete,
+    'You do not have permission to delete floors.'
+  ),
+  (req: Request, res: Response) => {
+    const user = req.authUser!;
+    if (!user.isSuperAdmin) {
+      const linked = departmentRepo.getAll().filter((d) => d.floorId === req.params.id);
+      if (linked.some((d) => !hasDepartmentAccess(user, d.id))) {
+        return res.status(403).json({
+          success: false,
+          message: 'Cannot delete a floor containing departments outside your permitted scope.',
+        });
       }
     }
-    return res.json({ success: true, floor });
-  } catch (err: any) {
-    return handleFloorError(res, err, 'Failed to rename floor.');
-  }
-});
 
-router.delete('/:id', (req: Request, res: Response) => {
-  const assignments = req.body?.assignments;
-  try {
-    const result = floorRepo.deleteWithAssignments(req.params.id, assignments);
-    const affectedDeptIds = result.movedDepartments.map((m) => m.departmentId);
-    const updatedScreensCount = pushConfigUpdatesForDepartments(affectedDeptIds);
+    const assignments = req.body?.assignments;
+    try {
+      const result = floorRepo.deleteWithAssignments(req.params.id, assignments);
+      const affectedDeptIds = result.movedDepartments.map((m) => m.departmentId);
+      const updatedScreensCount = pushConfigUpdatesForDepartments(affectedDeptIds);
 
-    const moveSummary = result.movedDepartments.length
-      ? ` Moved ${result.movedDepartments.length} department(s): ${result.movedDepartments
-          .map((m) => `${m.departmentName} -> ${m.toFloorName}`)
-          .join(', ')}.`
-      : '';
+      const moveSummary = result.movedDepartments.length
+        ? ` Moved ${result.movedDepartments.length} department(s): ${result.movedDepartments
+            .map((m) => `${m.departmentName} -> ${m.toFloorName}`)
+            .join(', ')}.`
+        : '';
 
-    auditRepo.log(
-      'DELETE_FLOOR',
-      'Floor',
-      result.deletedFloor.id,
-      `Deleted floor "${result.deletedFloor.name}".${moveSummary}`
-    );
+      auditRepo.log(
+        'DELETE_FLOOR',
+        'Floor',
+        result.deletedFloor.id,
+        `Deleted floor "${result.deletedFloor.name}".${moveSummary}`
+      );
 
-    if (io) {
-      io.emit('floors:changed');
+      emitAdminEvent('floors:changed', undefined, (p) => p.permissions.tabs.floorOverview || canViewDepartments(p));
       if (result.movedDepartments.length > 0) {
-        io.emit('departments:changed');
+        emitAdminEvent('departments:changed', undefined, (p) => canViewDepartments(p));
       }
       if (updatedScreensCount > 0) {
-        io.emit('screens:changed');
+        emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
       }
-    }
 
-    return res.json({
-      success: true,
-      deletedFloorId: result.deletedFloor.id,
-      movedCount: result.movedDepartments.length,
-    });
-  } catch (err: any) {
-    return handleFloorError(res, err, 'Failed to delete floor.');
+      return res.json({
+        success: true,
+        deletedFloorId: result.deletedFloor.id,
+        movedCount: result.movedDepartments.length,
+      });
+    } catch (err: any) {
+      return handleFloorError(res, err, 'Failed to delete floor.');
+    }
   }
-});
+);
 
 export default router;

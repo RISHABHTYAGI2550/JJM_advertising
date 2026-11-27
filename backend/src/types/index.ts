@@ -74,6 +74,237 @@ export interface Floor {
   departmentCount?: number;
 }
 
+export type UserRole = 'super_admin' | 'sub_user';
+
+export type ResourceScopeMode = 'all' | 'allowed_departments' | 'selected' | 'none';
+
+export interface ResourceScope {
+  mode?: ResourceScopeMode;
+  all: boolean;
+  ids: string[];
+}
+
+export interface PermissionRegistryEntry {
+  key: string; // e.g. 'actions.departments.editVisitingHours'
+  group: string; // page/group id e.g. 'departments'
+  groupLabel: string;
+  section: string; // e.g. 'Page View' | 'Inner Tabs' | 'Controls' | 'Field Groups' | 'Commands' | 'Target Scope'
+  kind: 'tab' | 'innerTab' | 'action';
+  label: string;
+  description: string;
+  dependencies: string[];
+  hospitalWide: boolean;
+  recommendedScope?: 'departments' | 'screens' | 'media' | 'playlists' | 'campaigns';
+  apiRoutes?: string[];
+}
+
+export interface PermissionTemplateEntry {
+  id: string;
+  name: string;
+  description: string;
+  permissions: UserPermissions;
+}
+
+export interface UserPermissions {
+  tabs: {
+    dashboard: boolean;
+    floorOverview: boolean;
+    emergency: boolean;
+    screens: boolean;
+    liveFeeds: boolean;
+    reconciliation: boolean;
+    departments: boolean;
+    media: boolean;
+    playlists: boolean;
+    campaigns: boolean;
+    audit: boolean;
+    settings: boolean;
+  };
+  innerTabs: {
+    floorOverview: {
+      overview: boolean;
+      manageFloors: boolean;
+      editDepartments: boolean;
+    };
+    campaigns: {
+      active: boolean;
+      scheduled: boolean;
+      paused: boolean;
+      expired: boolean;
+    };
+    settings: {
+      general: boolean;
+      hospital: boolean;
+      tv: boolean;
+      queue: boolean;
+      network: boolean;
+      notifications: boolean;
+    };
+  };
+  actions: {
+    header: {
+      tvStatusBadge: boolean;
+      broadcastAllTvsBtn: boolean;
+      pairNewTvBtn: boolean;
+    };
+    dashboard: {
+      viewKpis: boolean;
+      oneClickBroadcastBtn: boolean;
+      pairNewTvBtn: boolean;
+      broadcastWidget: boolean;
+      broadcastAllTvsTarget: boolean;
+      broadcastDeptTarget: boolean;
+      broadcastScreenTarget: boolean;
+      liveSystemStatusPanel: boolean;
+      viewLiveFeedsLink: boolean;
+      viewScreenOverview: boolean;
+      quickControls: boolean;
+      screenManageLink: boolean;
+    };
+    floors: {
+      create: boolean;
+      rename: boolean;
+      reorder: boolean;
+      delete: boolean;
+      inlineChangeDepartmentFloor: boolean;
+      editDepartmentBtn: boolean;
+    };
+    emergency: {
+      broadcastAllTvs: boolean;
+      broadcastScoped: boolean;
+      dismissScoped: boolean;
+      dismissAll: boolean;
+      severityControls: boolean;
+      targetScopeControls: boolean;
+      durationAndLanguageControls: boolean;
+      audioControls: boolean;
+      viewHistory: boolean;
+    };
+    screens: {
+      toggleViewMode: boolean;
+      pairNew: boolean;
+      viewDetail: boolean;
+      editNameLocation: boolean;
+      editDepartment: boolean;
+      editQueueUrl: boolean;
+      editRotation: boolean;
+      editStaleThreshold: boolean;
+      editPlaybackOverride: boolean;
+      togglePause: boolean;
+      togglePower: boolean;
+      cmdSync: boolean;
+      cmdReloadQueue: boolean;
+      cmdPlayQueue: boolean;
+      cmdPlayAd: boolean;
+      cmdRestartPlayer: boolean;
+      cmdClearCache: boolean;
+      cmdSnapshot: boolean;
+      cmdTestPacket: boolean;
+      cmdMinimizeApp: boolean;
+      cmdBringToFront: boolean;
+      perScreenEmergency: boolean;
+      viewCommandHistory: boolean;
+      openPublicDisplayLink: boolean;
+      openHmsLink: boolean;
+      unpair: boolean;
+      delete: boolean;
+    };
+    liveFeeds: {
+      refresh: boolean;
+      captureSnapshot: boolean;
+      fullscreenPreview: boolean;
+      controlScreen: boolean;
+      openScreenDetail: boolean;
+    };
+    reconciliation: {
+      checkTelemetry: boolean;
+      syncSingleScreen: boolean;
+      syncAllOutdated: boolean;
+    };
+    departments: {
+      add: boolean;
+      viewDetail: boolean;
+      editBasicInfo: boolean;
+      editDoctorName: boolean;
+      editQueueUrl: boolean;
+      changeFloor: boolean;
+      editVisitingHours: boolean;
+      createEditLeave: boolean;
+      endLeave: boolean;
+      delete: boolean;
+      openQueueLink: boolean;
+    };
+    media: {
+      preview: boolean;
+      upload: boolean;
+      delete: boolean;
+    };
+    playlists: {
+      create: boolean;
+      edit: boolean;
+      delete: boolean;
+      setDefault: boolean;
+    };
+    campaigns: {
+      create: boolean;
+      edit: boolean;
+      togglePause: boolean;
+      duplicate: boolean;
+      delete: boolean;
+      globalBroadcast: boolean;
+      targetAllTvs: boolean;
+      targetDepartments: boolean;
+      targetScreens: boolean;
+      scheduleAndPriorityFields: boolean;
+    };
+    audit: {
+      filterAndSearch: boolean;
+    };
+    settings: {
+      editGeneral: boolean;
+      editHospitalInfo: boolean;
+      editTvPolicy: boolean;
+      editQueueThreshold: boolean;
+      applyStaleThresholdToAll: boolean;
+      testConnection: boolean;
+      editNotifications: boolean;
+    };
+  };
+  scopes: {
+    departments: ResourceScope;
+    screens: ResourceScope;
+    media: ResourceScope;
+    playlists: ResourceScope;
+    campaigns: ResourceScope;
+  };
+}
+
+export interface SubUser {
+  id: string;
+  name: string;
+  email: string;
+  status: 'active' | 'disabled';
+  isActive: boolean;
+  canChangeOwnPassword: boolean;
+  permissionsVersion: number;
+  permissions: UserPermissions;
+  lockedUntil?: number | null;
+  failedAttempts?: number;
+  lastLoginAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthPrincipal {
+  userId: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  isSuperAdmin: boolean;
+  canChangeOwnPassword: boolean;
+  permissions: UserPermissions;
+}
+
 export interface Department {
   id: string;
   name: string;
@@ -171,6 +402,7 @@ export interface MediaItem {
   dimensions?: string;
   tags: string[];
   category: string;
+  createdBy?: string | null;
   createdAt: string;
 }
 
@@ -191,6 +423,7 @@ export interface Playlist {
   description: string;
   items: PlaylistItem[];
   isDefault: boolean;
+  createdBy?: string | null;
   createdAt: string;
 }
 
@@ -214,6 +447,7 @@ export interface Campaign {
   endTime?: string;
   daysOfWeek: number[]; // 0 = Sunday, 6 = Saturday
   status: 'active' | 'scheduled' | 'paused' | 'expired';
+  createdBy?: string | null;
   createdAt: string;
 }
 

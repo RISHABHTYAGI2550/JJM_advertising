@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Megaphone,
   Plus,
@@ -19,9 +19,10 @@ import {
   Film,
   AlertCircle,
 } from 'lucide-react';
-import { Campaign, MediaItem, Department, Screen, Playlist } from '../types';
+import { AuthUser, Campaign, MediaItem, Department, Screen, Playlist } from '../types';
 import { api, getBackendBaseUrl } from '../services/api';
 import { CampaignTabId } from '../utils/adminRoutes';
+import { usePermissions } from '../context/PermissionContext';
 
 interface CampaignsPageProps {
   campaigns: Campaign[];
@@ -30,6 +31,7 @@ interface CampaignsPageProps {
   screens: Screen[];
   playlists?: Playlist[];
   defaultAdDuration?: number;
+  currentUser?: AuthUser | null;
   activeTab?: CampaignTabId;
   onTabChange?: (tab: CampaignTabId) => void;
   onOpenGlobalModal: () => void;
@@ -48,6 +50,49 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   onOpenGlobalModal,
   onRefresh,
 }) => {
+  const {
+    can,
+    getAllowedInnerTabs,
+    filterAllowedCampaigns,
+    filterAllowedMedia,
+    filterAllowedPlaylists,
+    filterAllowedDepartments,
+    filterAllowedScreens,
+    canAccessCampaign,
+  } = usePermissions();
+  const canCreate = can('campaigns.create');
+  const canEdit = can('campaigns.edit');
+  const canTogglePause = can('campaigns.togglePause');
+  const canDuplicate = can('campaigns.duplicate');
+  const canDelete = can('campaigns.delete');
+  const canGlobalBroadcast = can('campaigns.globalBroadcast');
+  const canTargetAll = can('campaigns.targetAll');
+  const canTargetDepts = can('campaigns.targetDepartments');
+  const canTargetScreens = can('campaigns.targetScreens');
+  const canSchedulePriority = can('campaigns.schedulePriority.edit');
+  const allowedTabs = getAllowedInnerTabs('campaigns');
+
+  const visibleCampaigns = useMemo(
+    () => filterAllowedCampaigns(campaigns),
+    [filterAllowedCampaigns, campaigns]
+  );
+  const visibleMedia = useMemo(
+    () => filterAllowedMedia(media),
+    [filterAllowedMedia, media]
+  );
+  const visiblePlaylists = useMemo(
+    () => filterAllowedPlaylists(playlists),
+    [filterAllowedPlaylists, playlists]
+  );
+  const visibleDepartments = useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+  const visibleScreens = useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
+
   const [internalTab, setInternalTab] = useState<CampaignTabId>('active');
   const activeTab = controlledTab ?? internalTab;
   const setActiveTab = (tab: CampaignTabId) => {
@@ -60,13 +105,18 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<Campaign | null>(null);
 
+  useEffect(() => {
+    if (showCreateModal && !canCreate) setShowCreateModal(false);
+    if (editingCampaign && (!canEdit || !canAccessCampaign(editingCampaign))) setEditingCampaign(null);
+  }, [showCreateModal, canCreate, editingCampaign, canEdit, canAccessCampaign]);
+
   // Form states
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [contentTypeMode, setContentTypeMode] = useState<'media' | 'playlist'>('media');
   const [singleMediaMode, setSingleMediaMode] = useState<'fullscreen' | 'alternating'>('fullscreen');
-  const [selectedMediaId, setSelectedMediaId] = useState(media[0]?.id || '');
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState(playlists[0]?.id || '');
+  const [selectedMediaId, setSelectedMediaId] = useState(visibleMedia[0]?.id || '');
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState(visiblePlaylists[0]?.id || '');
   const [targetScope, setTargetScope] = useState<'all' | 'department' | 'screen'>('all');
   const [targetIds, setTargetIds] = useState<string[]>([]);
   const [priority, setPriority] = useState(70);
@@ -77,7 +127,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Filtering campaigns by tab
-  const filteredCampaigns = campaigns.filter((c) => {
+  const filteredCampaigns = visibleCampaigns.filter((c) => {
     if (activeTab === 'active') return c.status === 'active';
     if (activeTab === 'scheduled') return c.status === 'scheduled';
     if (activeTab === 'paused') return c.status === 'paused';
@@ -88,12 +138,18 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   const openCreateModal = () => {
     setName('');
     setDescription('');
-    setContentTypeMode(media.length > 0 ? 'media' : playlists.length > 0 ? 'playlist' : 'media');
+    setContentTypeMode(visibleMedia.length > 0 ? 'media' : visiblePlaylists.length > 0 ? 'playlist' : 'media');
     setSingleMediaMode('fullscreen');
-    setSelectedMediaId(media[0]?.id || '');
-    setSelectedPlaylistId(playlists[0]?.id || '');
-    setTargetScope('all');
-    setTargetIds([]);
+    setSelectedMediaId(visibleMedia[0]?.id || '');
+    setSelectedPlaylistId(visiblePlaylists[0]?.id || '');
+    setTargetScope(canTargetAll ? 'all' : canTargetDepts ? 'department' : 'screen');
+    setTargetIds(
+      canTargetAll
+        ? []
+        : canTargetDepts
+        ? (visibleDepartments[0]?.id ? [visibleDepartments[0].id] : [])
+        : (visibleScreens[0]?.id ? [visibleScreens[0].id] : [])
+    );
     setPriority(70);
     setDuration(defaultAdDuration);
     setIntervalMinutes(5);
@@ -111,7 +167,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       setSelectedPlaylistId(c.playlistId);
     } else {
       setContentTypeMode('media');
-      setSelectedMediaId(c.mediaId || media[0]?.id || '');
+      setSelectedMediaId(c.mediaId || visibleMedia[0]?.id || '');
       setSingleMediaMode(
         c.contentType === 'single_image_only' || c.contentType === 'single_video_only'
           ? 'fullscreen'
@@ -137,13 +193,13 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
         setIsSubmitting(false);
         return;
       }
-      if (!isPlaylistMode && !selectedMediaId && media.length === 0) {
+      if (!isPlaylistMode && !selectedMediaId && visibleMedia.length === 0) {
         alert('Please upload a media asset in Media Assets tab first or select a Playlist');
         setIsSubmitting(false);
         return;
       }
 
-      const selectedMedia = media.find((m) => m.id === selectedMediaId) || media[0];
+      const selectedMedia = visibleMedia.find((m) => m.id === selectedMediaId) || visibleMedia[0];
       const finalTargetIds = targetScope === 'all' ? ['all'] : targetIds;
       const isVideo = selectedMedia?.type === 'video';
 
@@ -157,21 +213,42 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       }
 
       if (editingCampaign) {
-        await api.patch(`/campaigns/${editingCampaign.id}`, {
-          name,
-          description,
-          type: targetScope === 'all' ? 'global' : targetScope,
-          contentType: resolvedContentType,
-          mediaId: isPlaylistMode ? null : (selectedMedia?.id || null),
-          mediaUrl: isPlaylistMode ? null : (selectedMedia?.url || null),
-          playlistId: isPlaylistMode ? selectedPlaylistId : null,
-          targetIds: finalTargetIds,
-          priority: Number(priority),
-          displayDurationSeconds: Number(duration),
-          intervalMinutes: Number(intervalMinutes),
-          videoMuted,
-          daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-        });
+        const nextType = targetScope === 'all' ? 'global' : targetScope;
+        const nextMediaId = isPlaylistMode ? null : (selectedMedia?.id || null);
+        const nextMediaUrl = isPlaylistMode ? null : (selectedMedia?.url || null);
+        const nextPlaylistId = isPlaylistMode ? selectedPlaylistId : null;
+        const payload: Record<string, any> = {};
+        if (name !== editingCampaign.name) payload.name = name;
+        if (description !== (editingCampaign.description || '')) payload.description = description;
+        if (resolvedContentType !== editingCampaign.contentType) payload.contentType = resolvedContentType;
+        if (nextMediaId !== (editingCampaign.mediaId || null)) payload.mediaId = nextMediaId;
+        if (nextMediaUrl !== (editingCampaign.mediaUrl || null)) payload.mediaUrl = nextMediaUrl;
+        if (nextPlaylistId !== (editingCampaign.playlistId || null)) payload.playlistId = nextPlaylistId;
+        if (videoMuted !== (editingCampaign.videoMuted !== false)) payload.videoMuted = videoMuted;
+
+        const targetPermitted =
+          nextType === 'global'
+            ? canTargetAll
+            : nextType === 'department'
+            ? canTargetDepts
+            : canTargetScreens;
+        if (targetPermitted) {
+          if (nextType !== editingCampaign.type) payload.type = nextType;
+          const prevTargets = JSON.stringify(editingCampaign.targetIds || []);
+          if (JSON.stringify(finalTargetIds) !== prevTargets) payload.targetIds = finalTargetIds;
+        }
+        if (canSchedulePriority) {
+          if (Number(priority) !== Number(editingCampaign.priority || 70)) payload.priority = Number(priority);
+          if (Number(duration) !== Number(editingCampaign.displayDurationSeconds || 15)) {
+            payload.displayDurationSeconds = Number(duration);
+          }
+          if (Number(intervalMinutes) !== Number(editingCampaign.intervalMinutes || 5)) {
+            payload.intervalMinutes = Number(intervalMinutes);
+          }
+        }
+        if (Object.keys(payload).length > 0) {
+          await api.patch(`/campaigns/${editingCampaign.id}`, payload);
+        }
         setEditingCampaign(null);
       } else {
         await api.post('/campaigns', {
@@ -256,14 +333,18 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: '10px' }}>
-          <button className="btn btn-secondary btn-sm" onClick={onOpenGlobalModal}>
-            <Megaphone size={14} />
-            <span>Instant Broadcast</span>
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={openCreateModal}>
-            <Plus size={14} />
-            <span>Create Campaign</span>
-          </button>
+          {canGlobalBroadcast && (
+            <button className="btn btn-secondary btn-sm" onClick={onOpenGlobalModal}>
+              <Megaphone size={14} />
+              <span>Instant Broadcast</span>
+            </button>
+          )}
+          {canCreate && (
+            <button className="btn btn-primary btn-sm" onClick={openCreateModal}>
+              <Plus size={14} />
+              <span>Create Campaign</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -271,11 +352,13 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       <div className="card" style={{ padding: '12px 20px' }}>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {[
-            { id: 'active', label: 'Active Campaigns', count: campaigns.filter((c) => c.status === 'active').length },
-            { id: 'scheduled', label: 'Scheduled', count: campaigns.filter((c) => c.status === 'scheduled').length },
-            { id: 'paused', label: 'Paused / Drafts', count: campaigns.filter((c) => c.status === 'paused').length },
-            { id: 'expired', label: 'Completed / Expired', count: campaigns.filter((c) => c.status === 'expired').length },
-          ].map((tab) => (
+            { id: 'active', label: 'Active Campaigns', count: visibleCampaigns.filter((c) => c.status === 'active').length },
+            { id: 'scheduled', label: 'Scheduled', count: visibleCampaigns.filter((c) => c.status === 'scheduled').length },
+            { id: 'paused', label: 'Paused / Drafts', count: visibleCampaigns.filter((c) => c.status === 'paused').length },
+            { id: 'expired', label: 'Completed / Expired', count: visibleCampaigns.filter((c) => c.status === 'expired').length },
+          ]
+            .filter((tab) => allowedTabs.includes(tab.id))
+            .map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
@@ -309,10 +392,12 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '380px', margin: '4px auto 16px' }}>
             Create a campaign to automatically interleave medical promotional banners with patient OPD queues.
           </p>
-          <button className="btn btn-primary btn-sm" onClick={openCreateModal}>
-            <Plus size={14} />
-            <span>Create Campaign</span>
-          </button>
+          {canCreate && (
+            <button className="btn btn-primary btn-sm" onClick={openCreateModal}>
+              <Plus size={14} />
+              <span>Create Campaign</span>
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -323,8 +408,8 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
           }}
         >
           {filteredCampaigns.map((camp) => {
-            const mediaItem = camp.mediaId ? media.find((m) => m.id === camp.mediaId) : null;
-            const playlistItem = camp.playlistId ? playlists.find((p) => p.id === camp.playlistId) : null;
+            const mediaItem = camp.mediaId ? visibleMedia.find((m) => m.id === camp.mediaId) : null;
+            const playlistItem = camp.playlistId ? visiblePlaylists.find((p) => p.id === camp.playlistId) : null;
             const rawUrl = camp.mediaUrl || mediaItem?.url;
             const mediaThumb = rawUrl
               ? rawUrl.startsWith('/')
@@ -453,38 +538,46 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                   }}
                 >
                   <div style={{ display: 'flex', gap: '6px' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => handleToggleStatus(camp)}
-                      title={isActive ? 'Pause Campaign' : 'Start Campaign'}
-                    >
-                      {isActive ? <Pause size={13} color="var(--warning)" /> : <Play size={13} color="var(--success)" />}
-                    </button>
+                    {canTogglePause && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => handleToggleStatus(camp)}
+                        title={isActive ? 'Pause Campaign' : 'Start Campaign'}
+                      >
+                        {isActive ? <Pause size={13} color="var(--warning)" /> : <Play size={13} color="var(--success)" />}
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => openEditModal(camp)}
-                      title="Edit Campaign"
-                    >
-                      <Edit2 size={13} />
-                    </button>
+                    {canEdit && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => openEditModal(camp)}
+                        title="Edit Campaign"
+                      >
+                        <Edit2 size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => handleDuplicate(camp)}
-                      title="Duplicate Campaign"
-                    >
-                      <Copy size={13} />
-                    </button>
+                    {canDuplicate && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => handleDuplicate(camp)}
+                        title="Duplicate Campaign"
+                      >
+                        <Copy size={13} />
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => handleDelete(camp.id, camp.name)}
-                      style={{ color: 'var(--danger)' }}
-                      title="Delete Campaign"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {canDelete && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleDelete(camp.id, camp.name)}
+                        style={{ color: 'var(--danger)' }}
+                        title="Delete Campaign"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
 
                   <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
@@ -548,12 +641,12 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                       style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                     >
                       <Layers size={14} />
-                      <span>Display Playlist ({playlists.length})</span>
+                      <span>Display Playlist ({visiblePlaylists.length})</span>
                     </button>
                   </div>
 
                   {contentTypeMode === 'media' ? (
-                    media.length === 0 ? (
+                    visibleMedia.length === 0 ? (
                       <div
                         style={{
                           padding: '12px',
@@ -581,7 +674,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                             onChange={(e) => setSelectedMediaId(e.target.value)}
                             required
                           >
-                            {media.map((m) => (
+                            {visibleMedia.map((m) => (
                               <option key={m.id} value={m.id}>
                                 {m.title} [{m.type.toUpperCase()}] ({m.duration ? `${m.duration}s` : 'Ad'})
                               </option>
@@ -591,7 +684,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
 
                         {/* Selected Media Preview Card */}
                         {(() => {
-                          const activeMedia = media.find((m) => m.id === selectedMediaId) || media[0];
+                          const activeMedia = visibleMedia.find((m) => m.id === selectedMediaId) || visibleMedia[0];
                           if (!activeMedia) return null;
                           const mediaUrl = activeMedia.url.startsWith('/')
                             ? `${getBackendBaseUrl()}${activeMedia.url}`
@@ -673,7 +766,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
 
                         {/* Video Audio Settings */}
                         {(() => {
-                          const activeMedia = media.find((m) => m.id === selectedMediaId) || media[0];
+                          const activeMedia = visibleMedia.find((m) => m.id === selectedMediaId) || visibleMedia[0];
                           if (activeMedia?.type === 'video') {
                             return (
                               <div style={{ marginTop: '16px' }}>
@@ -697,7 +790,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                       </>
                     )
                   ) : (
-                    playlists.length === 0 ? (
+                    visiblePlaylists.length === 0 ? (
                       <div
                         style={{
                           padding: '12px',
@@ -724,7 +817,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                           onChange={(e) => setSelectedPlaylistId(e.target.value)}
                           required
                         >
-                          {playlists.map((p) => (
+                          {visiblePlaylists.map((p) => (
                             <option key={p.id} value={p.id}>
                               {p.name} ({p.items?.length || 0} items)
                             </option>
@@ -735,32 +828,38 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                   )}
                 </div>
 
+                {(canTargetAll || canTargetDepts || canTargetScreens) && (
                 <div>
                   <label className="form-label">Target Scope</label>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
-                    {(['all', 'department', 'screen'] as const).map((sc) => (
-                      <button
-                        key={sc}
-                        type="button"
-                        onClick={() => {
-                          setTargetScope(sc);
-                          if (sc === 'all') setTargetIds(['all']);
-                          else if (sc === 'department') setTargetIds([departments[0]?.id || '']);
-                          else setTargetIds([screens[0]?.id || '']);
-                        }}
-                        className={targetScope === sc ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                      >
-                        {sc === 'all' ? 'All TVs' : sc === 'department' ? 'Department' : 'Single Screen'}
-                      </button>
-                    ))}
+                    {(['all', 'department', 'screen'] as const)
+                      .filter((sc) =>
+                        sc === 'all' ? canTargetAll : sc === 'department' ? canTargetDepts : canTargetScreens
+                      )
+                      .map((sc) => (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => {
+                            setTargetScope(sc);
+                            if (sc === 'all') setTargetIds(['all']);
+                            else if (sc === 'department') setTargetIds(visibleDepartments[0]?.id ? [visibleDepartments[0].id] : []);
+                            else setTargetIds(visibleScreens[0]?.id ? [visibleScreens[0].id] : []);
+                          }}
+                          className={targetScope === sc ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                        >
+                          {sc === 'all' ? 'All TVs' : sc === 'department' ? 'Department' : 'Single Screen'}
+                        </button>
+                      ))}
                   </div>
                 </div>
+                )}
 
-                {targetScope === 'department' && (
+                {targetScope === 'department' && canTargetDepts && (
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label">Select Department(s)</label>
                     <div style={{ maxHeight: '120px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: '4px', padding: '8px' }}>
-                      {departments.map((d) => (
+                      {visibleDepartments.map((d) => (
                         <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', cursor: 'pointer' }}>
                           <input
                             type="checkbox"
@@ -777,11 +876,11 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                   </div>
                 )}
 
-                {targetScope === 'screen' && (
+                {targetScope === 'screen' && canTargetScreens && (
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label">Select Screen(s)</label>
                     <div style={{ maxHeight: '120px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: '4px', padding: '8px' }}>
-                      {screens.map((s) => (
+                      {visibleScreens.map((s) => (
                         <label key={s.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', cursor: 'pointer' }}>
                           <input
                             type="checkbox"
@@ -798,6 +897,8 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                   </div>
                 )}
 
+                {canSchedulePriority && (
+                <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
                   <div>
                     <label className="form-label">Display Duration (seconds)</label>
@@ -842,6 +943,8 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                     <span>High (90)</span>
                   </div>
                 </div>
+                </>
+                )}
               </div>
 
               <div className="modal-footer">

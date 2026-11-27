@@ -1,9 +1,10 @@
 import { screenRepo } from '../db/repositories/screenRepository';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
 import { settingsRepo } from '../db/repositories/settingsRepository';
-import { io } from '../server';
 import { HealthStatus, Screen } from '../types';
 import { Logger } from './logger';
+import { canAccessScreenSocketTelemetry } from './permissions';
+import { emitAdminEvent } from './socketPermissions';
 
 export class HealthMonitor {
   private getOfflineThresholdSeconds(): number {
@@ -90,13 +91,21 @@ export class HealthMonitor {
         isChanged = true;
       }
 
-      if (isChanged && io) {
-        io.emit('screen:status_change', {
-          screenId: screen.id,
-          status: 'offline',
-          healthStatus: 'OFFLINE',
-        });
-        io.emit('screens:changed');
+      if (isChanged) {
+        emitAdminEvent(
+          'screen:status_change',
+          {
+            screenId: screen.id,
+            status: 'offline',
+            healthStatus: 'OFFLINE',
+          },
+          (p) => canAccessScreenSocketTelemetry(p, screen.id, screen.departmentId)
+        );
+        emitAdminEvent(
+          'screens:changed',
+          undefined,
+          (p) => canAccessScreenSocketTelemetry(p, screen.id, screen.departmentId)
+        );
       }
     }
   }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ListVideo,
   Plus,
@@ -15,12 +15,14 @@ import {
   Layers,
   ChevronDown,
 } from 'lucide-react';
-import { Playlist, PlaylistItem, MediaItem } from '../types';
+import { AuthUser, Playlist, PlaylistItem, MediaItem } from '../types';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface PlaylistsPageProps {
   playlists: Playlist[];
   media: MediaItem[];
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
 }
 
@@ -29,8 +31,27 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
   media,
   onRefresh,
 }) => {
+  const { can, filterAllowedPlaylists, filterAllowedMedia, canAccessPlaylist } = usePermissions();
+  const canCreate = can('playlists.create');
+  const canEdit = can('playlists.edit');
+  const canDelete = can('playlists.delete');
+  const canSetDefault = can('playlists.setDefault');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
+
+  const visiblePlaylists = useMemo(
+    () => filterAllowedPlaylists(playlists),
+    [filterAllowedPlaylists, playlists]
+  );
+  const visibleMedia = useMemo(
+    () => filterAllowedMedia(media),
+    [filterAllowedMedia, media]
+  );
+
+  useEffect(() => {
+    if (showAddModal && !canCreate) setShowAddModal(false);
+    if (editingPlaylist && (!canEdit || !canAccessPlaylist(editingPlaylist))) setEditingPlaylist(null);
+  }, [showAddModal, canCreate, editingPlaylist, canEdit, canAccessPlaylist]);
 
   // Form states
   const [name, setName] = useState('');
@@ -54,10 +75,10 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
       {
         id: '2',
         type: 'image',
-        title: media[0]?.title || 'Cardiology Health Notice',
+        title: visibleMedia[0]?.title || 'Cardiology Health Notice',
         duration: 10,
-        mediaId: media[0]?.id,
-        mediaUrl: media[0]?.url,
+        mediaId: visibleMedia[0]?.id,
+        mediaUrl: visibleMedia[0]?.url,
         order: 2,
       },
       {
@@ -70,10 +91,10 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
       {
         id: '4',
         type: 'video',
-        title: media.find((m) => m.type === 'video')?.title || 'Hospital Awareness Video',
+        title: visibleMedia.find((m) => m.type === 'video')?.title || 'Hospital Awareness Video',
         duration: 30,
-        mediaId: media.find((m) => m.type === 'video')?.id,
-        mediaUrl: media.find((m) => m.type === 'video')?.url,
+        mediaId: visibleMedia.find((m) => m.type === 'video')?.id,
+        mediaUrl: visibleMedia.find((m) => m.type === 'video')?.url,
         order: 4,
       },
     ]);
@@ -89,16 +110,17 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
   };
 
   const handleAddItem = (type: 'queue' | 'image' | 'video') => {
+    const firstMatch = visibleMedia.find((m) => m.type === type) || visibleMedia[0];
     const newItem: PlaylistItem = {
       id: Date.now().toString(),
       type,
       title:
         type === 'queue'
           ? 'Doctor OPD Queue Display'
-          : media[0]?.title || 'Hospital Slide Content',
+          : firstMatch?.title || 'Hospital Slide Content',
       duration: type === 'queue' ? 20 : 15,
-      mediaId: type !== 'queue' ? media[0]?.id : undefined,
-      mediaUrl: type !== 'queue' ? media[0]?.url : undefined,
+      mediaId: type !== 'queue' ? firstMatch?.id : undefined,
+      mediaUrl: type !== 'queue' ? firstMatch?.url : undefined,
       order: items.length + 1,
     };
     setItems([...items, newItem]);
@@ -131,7 +153,7 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
   };
 
   const handleMediaChange = (index: number, mediaId: string) => {
-    const m = media.find((item) => item.id === mediaId);
+    const m = visibleMedia.find((item) => item.id === mediaId);
     setItems(
       items.map((it, i) =>
         i === index
@@ -150,25 +172,27 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
     e.preventDefault();
     try {
       if (editingPlaylist) {
-        await api.patch(`/playlists/${editingPlaylist.id}`, {
-          name,
-          description,
-          isDefault,
-          items,
-        });
+        const payload: Record<string, any> = {};
+        if (name !== editingPlaylist.name) payload.name = name;
+        if (description !== (editingPlaylist.description || '')) payload.description = description;
+        if (JSON.stringify(items) !== JSON.stringify(editingPlaylist.items || [])) payload.items = items;
+        if (canSetDefault && isDefault !== editingPlaylist.isDefault) payload.isDefault = isDefault;
+        if (Object.keys(payload).length > 0) {
+          await api.patch(`/playlists/${editingPlaylist.id}`, payload);
+        }
         setEditingPlaylist(null);
       } else {
         await api.post('/playlists', {
           name,
           description,
-          isDefault,
+          isDefault: canSetDefault ? isDefault : false,
           items,
         });
         setShowAddModal(false);
       }
       onRefresh();
     } catch (err: any) {
-      alert(`Error saving playlist: ${err.message}`);
+      alert(`Error saving playlist: ${err.response?.data?.message || err.message}`);
     }
   };
 
@@ -195,14 +219,16 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
           </p>
         </div>
 
-        <button className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={15} />
-          <span>Create Playlist</span>
-        </button>
+        {canCreate && (
+          <button className="btn btn-primary" onClick={openAddModal}>
+            <Plus size={15} />
+            <span>Create Playlist</span>
+          </button>
+        )}
       </div>
 
       {/* Playlist Cards List */}
-      {playlists.length === 0 ? (
+      {visiblePlaylists.length === 0 ? (
         <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
           <ListVideo size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
           <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
@@ -211,14 +237,16 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '380px', margin: '4px auto 16px' }}>
             Configure a playback sequence to alternate OPD patient queue tokens with hospital medical slides.
           </p>
-          <button className="btn btn-primary btn-sm" onClick={openAddModal}>
-            <Plus size={14} />
-            <span>Create First Sequence</span>
-          </button>
+          {canCreate && (
+            <button className="btn btn-primary btn-sm" onClick={openAddModal}>
+              <Plus size={14} />
+              <span>Create First Sequence</span>
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          {playlists.map((pl) => {
+          {visiblePlaylists.map((pl) => {
             const sequenceItems = pl.items && pl.items.length ? pl.items : [];
             const totalDuration = sequenceItems.reduce((acc, it) => acc + (it.duration || 15), 0);
 
@@ -258,24 +286,30 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => openEditModal(pl)}
-                    >
-                      <Edit2 size={13} />
-                      <span>Edit Sequence</span>
-                    </button>
+                  {(canEdit || canDelete) && (
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      {canEdit && (
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openEditModal(pl)}
+                        >
+                          <Edit2 size={13} />
+                          <span>Edit Sequence</span>
+                        </button>
+                      )}
 
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => handleDelete(pl.id, pl.name)}
-                      style={{ color: 'var(--danger)' }}
-                      title="Delete Playlist"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                      {canDelete && (
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => handleDelete(pl.id, pl.name)}
+                          style={{ color: 'var(--danger)' }}
+                          title="Delete Playlist"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Visual Sequence Builder Diagram Blocks */}
@@ -476,7 +510,7 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
                               value={item.mediaId || ''}
                               onChange={(e) => handleMediaChange(idx, e.target.value)}
                             >
-                              {media.map((m) => (
+                              {visibleMedia.map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.title} ({m.type.toUpperCase()})
                                 </option>

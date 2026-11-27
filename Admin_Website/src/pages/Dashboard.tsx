@@ -15,15 +15,17 @@ import {
   ExternalLink,
   ShieldAlert,
 } from 'lucide-react';
-import { Screen, Department, MediaItem, Campaign } from '../types';
+import { AuthUser, Screen, Department, MediaItem, Campaign } from '../types';
 import { formatScreenContentLabel } from '../utils/visitingHours';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface DashboardProps {
   screens: Screen[];
   departments: Department[];
   media: MediaItem[];
   campaigns: Campaign[];
+  currentUser?: AuthUser | null;
   onSelectScreen: (screen: Screen) => void;
   onOpenPairModal: () => void;
   onOpenGlobalModal: () => void;
@@ -42,16 +44,53 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigateToLiveFeeds,
   onRefresh,
 }) => {
-  const onlineCount = screens.filter((s) => s.connectionStatus === 'online').length;
-  const offlineCount = screens.length - onlineCount;
-  const staleScreens = screens.filter((s) => s.healthStatus === 'QUEUE_STALE');
-  const activeCampaignsCount = campaigns.filter((c) => c.status === 'active').length;
+  const {
+    can,
+    canAccessPage: canOpenPage,
+    filterAllowedScreens,
+    filterAllowedDepartments,
+    filterAllowedMedia,
+    filterAllowedCampaigns,
+  } = usePermissions();
 
-  // Broadcast state
-  const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'department' | 'screen'>('all');
+  const allowedScreens = filterAllowedScreens(screens);
+  const allowedDepts = filterAllowedDepartments(departments);
+  const allowedMedia = filterAllowedMedia(media);
+  const allowedCampaigns = filterAllowedCampaigns(campaigns);
+
+  const canViewKpis = can('dashboard.kpis.view');
+  const canSeeScreensKpi = can('screens.view') || can('dashboard.screenOverview.view');
+  const canSeeCampaignsKpi = can('campaigns.view');
+  const canSeeMediaKpi = can('media.view') || can('dashboard.broadcastWidget');
+  const canOneClick = can('dashboard.oneClickBroadcast') && can('campaigns.globalBroadcast');
+  const canPair = can('dashboard.pairNew');
+  const canBroadcastWidget = can('dashboard.broadcastWidget');
+  const canTargetAll = can('dashboard.broadcastWidget.allTvs') && can('campaigns.globalBroadcast');
+  const canTargetDept = can('dashboard.broadcastWidget.dept');
+  const canTargetScreen = can('dashboard.broadcastWidget.screen');
+  const canLiveStatus = can('dashboard.liveStatus.view');
+  const canViewLiveFeedsLink = can('dashboard.liveFeedsLink') && canOpenPage('live-feeds');
+  const canViewScreenOverview = can('dashboard.screenOverview.view');
+  const canQuickControls = can('dashboard.quickControls');
+  const canQuickPause = canQuickControls && can('screens.pause.toggle');
+  const canQuickPower = canQuickControls && can('screens.power.toggle');
+  const canScreenManageLink = can('dashboard.screenManageLink') && can('screens.detail.view');
+
+  const onlineCount = allowedScreens.filter((s) => s.connectionStatus === 'online').length;
+  const offlineCount = allowedScreens.length - onlineCount;
+  const staleScreens = allowedScreens.filter((s) => s.healthStatus === 'QUEUE_STALE');
+  const activeCampaignsCount = allowedCampaigns.filter((c) => c.status === 'active').length;
+
+  // Broadcast state (auto-pick first allowed target)
+  const defaultTarget: 'all' | 'department' | 'screen' = canTargetAll
+    ? 'all'
+    : canTargetDept
+    ? 'department'
+    : 'screen';
+  const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'department' | 'screen'>(defaultTarget);
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [broadcastTitle, setBroadcastTitle] = useState('Hospital General Awareness Broadcast');
-  const [broadcastMediaId, setBroadcastMediaId] = useState(media[0]?.id || '');
+  const [broadcastMediaId, setBroadcastMediaId] = useState(allowedMedia[0]?.id || '');
   const [broadcastDuration, setBroadcastDuration] = useState(30);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastFeedback, setBroadcastFeedback] = useState<string | null>(null);
@@ -138,18 +177,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: '10px' }}>
-          <button className="btn btn-secondary btn-sm" onClick={onOpenGlobalModal}>
-            <Megaphone size={14} />
-            <span>1-Click Broadcast</span>
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={onOpenPairModal}>
-            <Tv size={14} />
-            <span>Pair New TV</span>
-          </button>
+          {canOneClick && (
+            <button className="btn btn-secondary btn-sm" onClick={onOpenGlobalModal}>
+              <Megaphone size={14} />
+              <span>1-Click Broadcast</span>
+            </button>
+          )}
+          {canPair && (
+            <button className="btn btn-primary btn-sm" onClick={onOpenPairModal}>
+              <Tv size={14} />
+              <span>Pair New TV</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* KPI Cards (5 Cards) */}
+      {/* KPI Cards */}
+      {canViewKpis && (canSeeScreensKpi || canSeeCampaignsKpi || canSeeMediaKpi) && (
       <div
         style={{
           display: 'grid',
@@ -157,6 +201,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           gap: '16px',
         }}
       >
+        {canSeeScreensKpi && (
+        <>
         {/* Total TVs */}
         <div className="card" style={{ padding: '18px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
@@ -168,7 +214,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
           <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--dark)', lineHeight: 1.1 }}>
-            {screens.length}
+            {allowedScreens.length}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
             Across OPDs & departments
@@ -187,7 +233,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </span>
           </div>
           <div style={{ fontSize: '26px', fontWeight: 700, color: '#0E805E', lineHeight: 1.1 }}>
-            {onlineCount} <span style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-muted)' }}>/ {screens.length}</span>
+            {onlineCount} <span style={{ fontSize: '16px', fontWeight: 500, color: 'var(--text-muted)' }}>/ {allowedScreens.length}</span>
           </div>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
             {offlineCount === 0 ? 'All screens operational' : `${offlineCount} screen${offlineCount === 1 ? '' : 's'} offline`}
@@ -211,8 +257,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {offlineCount === 0 ? 'Zero device alerts' : 'Check Wi-Fi or TV power'}
           </div>
         </div>
+        </>
+        )}
 
         {/* Active Campaigns */}
+        {canSeeCampaignsKpi && (
         <div className="card" style={{ padding: '18px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
             <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
@@ -229,8 +278,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
             Currently broadcasting
           </div>
         </div>
+        )}
 
         {/* Media Assets */}
+        {canSeeMediaKpi && (
         <div className="card" style={{ padding: '18px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
             <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
@@ -241,17 +292,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
           <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--dark)', lineHeight: 1.1 }}>
-            {media.length}
+            {allowedMedia.length}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
             Images + Videos in library
           </div>
         </div>
+        )}
       </div>
+      )}
 
       {/* Main Control Area (Broadcast Control + Live System Status) */}
+      {(canBroadcastWidget || canLiveStatus) && (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
         {/* Left: Hospital Broadcast Control */}
+        {canBroadcastWidget && (canTargetAll || canTargetDept || canTargetScreen) && (
         <div className="card">
           <div className="card-header">
             <div>
@@ -270,30 +325,36 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div>
               <label className="form-label">Broadcast Target</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => setBroadcastTarget('all')}
-                  className={broadcastTarget === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                  style={{ width: '100%' }}
-                >
-                  All TVs ({screens.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBroadcastTarget('department')}
-                  className={broadcastTarget === 'department' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                  style={{ width: '100%' }}
-                >
-                  Department
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBroadcastTarget('screen')}
-                  className={broadcastTarget === 'screen' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-                  style={{ width: '100%' }}
-                >
-                  Single Screen
-                </button>
+                {canTargetAll && (
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastTarget('all')}
+                    className={broadcastTarget === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                    style={{ width: '100%' }}
+                  >
+                    All TVs ({screens.length})
+                  </button>
+                )}
+                {canTargetDept && (
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastTarget('department')}
+                    className={broadcastTarget === 'department' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                    style={{ width: '100%' }}
+                  >
+                    Department
+                  </button>
+                )}
+                {canTargetScreen && (
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastTarget('screen')}
+                    className={broadcastTarget === 'screen' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                    style={{ width: '100%' }}
+                  >
+                    Single Screen
+                  </button>
+                )}
               </div>
             </div>
 
@@ -309,10 +370,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   overflowY: 'auto', 
                   backgroundColor: 'var(--bg-subtle)' 
                 }}>
-                  {departments.length === 0 && (
+                  {allowedDepts.length === 0 && (
                     <div style={{ padding: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>No departments available</div>
                   )}
-                  {departments.map((d) => (
+                  {allowedDepts.map((d) => (
                     <label 
                       key={d.id} 
                       style={{ 
@@ -357,10 +418,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   overflowY: 'auto', 
                   backgroundColor: 'var(--bg-subtle)' 
                 }}>
-                  {screens.length === 0 && (
+                  {allowedScreens.length === 0 && (
                     <div style={{ padding: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>No screens available</div>
                   )}
-                  {screens.map((s) => (
+                  {allowedScreens.map((s) => (
                     <label 
                       key={s.id} 
                       style={{ 
@@ -417,10 +478,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   onChange={(e) => setBroadcastMediaId(e.target.value)}
                   required
                 >
-                  {media.length === 0 ? (
+                  {allowedMedia.length === 0 ? (
                     <option value="">No media in library</option>
                   ) : (
-                    media.map((m) => (
+                    allowedMedia.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.title} ({m.type.toUpperCase()})
                       </option>
@@ -461,19 +522,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             )}
 
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isBroadcasting || media.length === 0}
-              style={{ marginTop: '4px' }}
-            >
-              <Send size={15} />
-              <span>{isBroadcasting ? 'Dispatching Command...' : 'Create Broadcast'}</span>
-            </button>
+            {(canTargetAll || canTargetDept || canTargetScreen) && (
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isBroadcasting || media.length === 0}
+                style={{ marginTop: '4px' }}
+              >
+                <Send size={15} />
+                <span>{isBroadcasting ? 'Dispatching Command...' : 'Create Broadcast'}</span>
+              </button>
+            )}
           </form>
         </div>
+        )}
 
         {/* Right: Live System Status */}
+        {canLiveStatus && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
           <div className="card-header">
             <div>
@@ -555,19 +620,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   Emergency Announcement Control
                 </div>
               </div>
-              <button
-                className="btn btn-danger btn-sm"
-                onClick={onOpenGlobalModal}
-                style={{ padding: '4px 10px', fontSize: '11px' }}
-              >
-                Instant Alert
-              </button>
+              {canOneClick && (
+                <button
+                  className="btn btn-danger btn-sm"
+                  onClick={onOpenGlobalModal}
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                >
+                  Instant Alert
+                </button>
+              )}
             </div>
           </div>
         </div>
+        )}
       </div>
+      )}
 
       {/* Live Screen Overview Grid */}
+      {canViewScreenOverview && (
       <div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
           <div>
@@ -579,7 +649,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </p>
           </div>
 
-          {onNavigateToLiveFeeds && (
+          {onNavigateToLiveFeeds && canViewLiveFeedsLink && (
             <button className="btn btn-outline btn-sm" onClick={onNavigateToLiveFeeds}>
               <ExternalLink size={13} />
               <span>CCTV Matrix View</span>
@@ -596,10 +666,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '400px', margin: '4px auto 16px' }}>
               Power on the Android TV player app and use the 6-digit pairing code to connect your first screen.
             </p>
-            <button className="btn btn-primary btn-sm" onClick={onOpenPairModal}>
-              <Tv size={14} />
-              <span>Pair Your First TV</span>
-            </button>
+            {canPair && (
+              <button className="btn btn-primary btn-sm" onClick={onOpenPairModal}>
+                <Tv size={14} />
+                <span>Pair Your First TV</span>
+              </button>
+            )}
           </div>
         ) : (
           <div
@@ -609,8 +681,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               gap: '16px',
             }}
           >
-            {screens.map((screen) => {
-              const dept = departments.find((d) => d.id === screen.departmentId);
+            {allowedScreens.map((screen) => {
+              const dept = allowedDepts.find((d) => d.id === screen.departmentId);
               const isOnline = screen.connectionStatus === 'online';
               const isPaused = screen.isPaused;
               const isPowerOff = screen.powerState === 'off';
@@ -619,10 +691,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <div
                   key={screen.id}
                   className="card"
-                  onClick={() => onSelectScreen(screen)}
+                  onClick={() => { if (canScreenManageLink) onSelectScreen(screen); }}
                   style={{
                     padding: '16px',
-                    cursor: 'pointer',
+                    cursor: canScreenManageLink ? 'pointer' : 'default',
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
@@ -700,50 +772,61 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </div>
 
                   {/* Actions footer */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      paddingTop: '10px',
-                      borderTop: '1px solid var(--border)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        onClick={(e) => handleTogglePause(screen.id, e)}
-                        title={isPaused ? 'Resume Playback' : 'Pause Playback'}
-                        style={{ padding: '4px 8px' }}
-                      >
-                        {isPaused ? <Play size={13} color="var(--success)" /> : <Pause size={13} color="var(--warning)" />}
-                      </button>
-
-                      <button
-                        className="btn btn-outline btn-sm"
-                        onClick={(e) => handleTogglePower(screen, e)}
-                        title={isPowerOff ? 'Power ON Display' : 'Power OFF Display'}
-                        style={{ padding: '4px 8px' }}
-                      >
-                        <Power size={13} color={isPowerOff ? 'var(--danger)' : 'var(--text-secondary)'} />
-                      </button>
-                    </div>
-
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => onSelectScreen(screen)}
-                      style={{ padding: '4px 12px', fontSize: '11px' }}
+                  {(canQuickPause || canQuickPower || canScreenManageLink) && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingTop: '10px',
+                        borderTop: '1px solid var(--border)',
+                      }}
                     >
-                      <Sliders size={12} />
-                      <span>Control</span>
-                    </button>
-                  </div>
+                      {(canQuickPause || canQuickPower) ? (
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          {canQuickPause && (
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={(e) => handleTogglePause(screen.id, e)}
+                              title={isPaused ? 'Resume Playback' : 'Pause Playback'}
+                              style={{ padding: '4px 8px' }}
+                            >
+                              {isPaused ? <Play size={13} color="var(--success)" /> : <Pause size={13} color="var(--warning)" />}
+                            </button>
+                          )}
+
+                          {canQuickPower && (
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={(e) => handleTogglePower(screen, e)}
+                              title={isPowerOff ? 'Power ON Display' : 'Power OFF Display'}
+                              style={{ padding: '4px 8px' }}
+                            >
+                              <Power size={13} color={isPowerOff ? 'var(--danger)' : 'var(--text-secondary)'} />
+                            </button>
+                          )}
+                        </div>
+                      ) : <span />}
+
+                      {canScreenManageLink && (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={(e) => { e.stopPropagation(); onSelectScreen(screen); }}
+                          style={{ padding: '4px 12px', fontSize: '11px' }}
+                        >
+                          <Sliders size={12} />
+                          <span>Control</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

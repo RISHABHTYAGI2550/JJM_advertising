@@ -18,8 +18,8 @@ export class MediaRepository {
 
     sqlite.prepare(`
       INSERT INTO media (
-        id, title, type, url, sha256_hash, file_size, duration, dimensions, tags, category, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, title, type, url, sha256_hash, file_size, duration, dimensions, tags, category, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       media.title,
@@ -31,6 +31,7 @@ export class MediaRepository {
       media.dimensions || null,
       JSON.stringify(media.tags || []),
       media.category || 'General',
+      media.createdBy || null,
       createdAt
     );
 
@@ -71,6 +72,7 @@ export class MediaRepository {
       dimensions: r.dimensions || undefined,
       tags,
       category: r.category,
+      createdBy: r.created_by || null,
       createdAt: r.created_at,
     };
   }

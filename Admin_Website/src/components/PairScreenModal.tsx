@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Tv, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Department } from '../types';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 import { hasQueueUrlMismatch } from '../utils/visitingHours';
 
 interface PairScreenModalProps {
@@ -17,18 +18,34 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
   departments,
   onScreenPaired,
 }) => {
-  if (!isOpen) return null;
+  const { canAny, filterAllowedDepartments } = usePermissions();
+  const allowedDepts = filterAllowedDepartments(departments);
+  const canPair = canAny(['screens.pair', 'header.pairNew', 'dashboard.pairNew']);
 
   const [pairingCode, setPairingCode] = useState('');
   const [screenName, setScreenName] = useState('');
-  const [departmentId, setDepartmentId] = useState(departments[0]?.id || '');
+  const [departmentId, setDepartmentId] = useState(allowedDepts[0]?.id || '');
   const [location, setLocation] = useState('');
-  const [queueUrl, setQueueUrl] = useState(departments[0]?.defaultQueueUrl || '');
+  const [queueUrl, setQueueUrl] = useState(allowedDepts[0]?.defaultQueueUrl || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const selectedDept = departments.find((d) => d.id === departmentId);
+  useEffect(() => {
+    if (isOpen && !canPair) {
+      onClose();
+      return;
+    }
+    if (isOpen && (!departmentId || !allowedDepts.some((d) => d.id === departmentId))) {
+      const first = allowedDepts[0];
+      setDepartmentId(first?.id || '');
+      setQueueUrl(first?.defaultQueueUrl || '');
+    }
+  }, [isOpen, canPair, allowedDepts, departmentId, onClose]);
+
+  if (!isOpen || !canPair) return null;
+
+  const selectedDept = allowedDepts.find((d) => d.id === departmentId);
   const hasUrlMismatch = hasQueueUrlMismatch(queueUrl, selectedDept?.defaultQueueUrl);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -40,11 +57,14 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
       if (pairingCode.trim().length !== 6) {
         throw new Error('Pairing code must be exactly 6 digits');
       }
+      if (!departmentId) {
+        throw new Error('No permitted department available to assign.');
+      }
 
       const res = await api.post('/screens/pair-claim', {
         pairingCode: pairingCode.trim(),
         name: screenName.trim(),
-        departmentId: departmentId || (departments[0]?.id || 'DEP-OPD'),
+        departmentId,
         location: location.trim() || 'Hospital OPD Clinic',
         queueUrl: queueUrl.trim(),
       });
@@ -163,7 +183,7 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
                 }}
                 required
               >
-                {departments.map((d) => (
+                {allowedDepts.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} ({d.code})
                   </option>

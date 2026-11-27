@@ -221,11 +221,19 @@ export class SettingsRepository {
   }
 
   public saveCredentialHashes(email: string, newPassword: string, newPin: string): void {
+    const cleanEmail = email.trim();
+    const collidingUser = sqlite
+      .prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER(?)')
+      .get(cleanEmail) as { id: string } | undefined;
+    if (collidingUser) {
+      throw new Error('Super Admin email cannot match an existing user email.');
+    }
+
     const now = new Date().toISOString();
     const passwordHash = hashSecretScrypt(newPassword);
     const pinHash = hashSecretScrypt(newPin);
     const tx = sqlite.transaction(() => {
-      this.setKey(CREDENTIAL_KEYS.email, email.trim(), now);
+      this.setKey(CREDENTIAL_KEYS.email, cleanEmail, now);
       this.setKey(CREDENTIAL_KEYS.passwordHash, passwordHash, now);
       this.setKey(CREDENTIAL_KEYS.pinHash, pinHash, now);
     });

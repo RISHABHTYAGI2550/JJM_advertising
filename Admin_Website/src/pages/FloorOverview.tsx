@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Screen, Department, Floor } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AuthUser, Screen, Department, Floor } from '../types';
 import {
   Monitor,
   AlertTriangle,
@@ -19,11 +19,13 @@ import {
 import { FloorOverviewTabId } from '../utils/adminRoutes';
 import { api } from '../services/api';
 import { DepartmentFormModal, UNASSIGNED_FLOOR_VALUE } from '../components/DepartmentFormModal';
+import { usePermissions } from '../context/PermissionContext';
 
 interface FloorOverviewProps {
   screens: Screen[];
   departments: Department[];
   floors: Floor[];
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
   activeTab?: FloorOverviewTabId;
   onTabChange?: (tab: FloorOverviewTabId) => void;
@@ -50,6 +52,38 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
   activeTab: controlledTab,
   onTabChange,
 }) => {
+  const {
+    can,
+    canAny,
+    getAllowedInnerTabs,
+    filterAllowedDepartments,
+    filterAllowedScreens,
+    canAccessDepartment,
+  } = usePermissions();
+  const canCreateFloor = can('floors.add');
+  const canRenameFloor = can('floors.rename');
+  const canReorderFloor = can('floors.reorder');
+  const canDeleteFloor = can('floors.delete');
+  const canInlineDeptFloor = can('floors.moveDepartment');
+  const canEditAnyDeptField = canAny([
+    'departments.basicInfo.edit',
+    'departments.doctorName.edit',
+    'departments.queueUrl.edit',
+    'departments.floor.change',
+    'departments.visitingTime.edit',
+  ]);
+  const canEditDeptBtn = can('floors.editDepartmentBtn') && canEditAnyDeptField;
+  const allowedTabs = getAllowedInnerTabs('floor-overview');
+
+  const visibleDepartments = useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+  const visibleScreens = useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
+
   const [internalTab, setInternalTab] = useState<FloorOverviewTabId>('overview');
   const activeTab = controlledTab ?? internalTab;
   const setActiveTab = (tab: FloorOverviewTabId) => {
@@ -84,6 +118,18 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
   const [deptTabSavedId, setDeptTabSavedId] = useState<string | null>(null);
   const [editingDeptModal, setEditingDeptModal] = useState<Department | null>(null);
 
+  useEffect(() => {
+    if (deletingFloor && !canDeleteFloor) {
+      setDeletingFloor(null);
+    }
+  }, [deletingFloor, canDeleteFloor]);
+
+  useEffect(() => {
+    if (editingDeptModal && (!canEditDeptBtn || !canAccessDepartment(editingDeptModal.id))) {
+      setEditingDeptModal(null);
+    }
+  }, [editingDeptModal, canEditDeptBtn, canAccessDepartment]);
+
   const sortedFloors = useMemo(() => {
     return [...floors].sort((a, b) => a.sortOrder - b.sortOrder);
   }, [floors]);
@@ -91,11 +137,11 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
   // Overview tab grouping strictly by floor sort_order + conditional Unassigned group
   const overviewGroups = useMemo<OverviewGroup[]>(() => {
     const groups: OverviewGroup[] = sortedFloors.map((fl) => {
-      const floorDepts = departments.filter((d) => d.floorId === fl.id);
+      const floorDepts = visibleDepartments.filter((d) => d.floorId === fl.id);
       let totalScreens = 0;
       let onlineScreens = 0;
       floorDepts.forEach((dept) => {
-        const deptScreens = screens.filter((s) => s.departmentId === dept.id);
+        const deptScreens = visibleScreens.filter((s) => s.departmentId === dept.id);
         totalScreens += deptScreens.length;
         onlineScreens += deptScreens.filter((s) => s.connectionStatus === 'online').length;
       });
@@ -109,12 +155,12 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
       };
     });
 
-    const unassignedDepts = departments.filter((d) => !d.floorId);
+    const unassignedDepts = visibleDepartments.filter((d) => !d.floorId);
     if (unassignedDepts.length > 0) {
       let totalScreens = 0;
       let onlineScreens = 0;
       unassignedDepts.forEach((dept) => {
-        const deptScreens = screens.filter((s) => s.departmentId === dept.id);
+        const deptScreens = visibleScreens.filter((s) => s.departmentId === dept.id);
         totalScreens += deptScreens.length;
         onlineScreens += deptScreens.filter((s) => s.connectionStatus === 'online').length;
       });
@@ -129,12 +175,12 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
     }
 
     return groups;
-  }, [sortedFloors, departments, screens]);
+  }, [sortedFloors, visibleDepartments, visibleScreens]);
 
   // Edit Departments tab filtered rows
   const filteredDepartments = useMemo(() => {
     const query = deptSearch.trim().toLowerCase();
-    return departments.filter((dept) => {
+    return visibleDepartments.filter((dept) => {
       if (deptFloorFilter === UNASSIGNED_FLOOR_VALUE && dept.floorId) {
         return false;
       }
@@ -152,10 +198,10 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
         (dept.doctorName || '').toLowerCase().includes(query)
       );
     });
-  }, [departments, deptSearch, deptFloorFilter]);
+  }, [visibleDepartments, deptSearch, deptFloorFilter]);
 
-  const totalOnline = screens.filter((s) => s.connectionStatus === 'online').length;
-  const totalOffline = screens.length - totalOnline;
+  const totalOnline = visibleScreens.filter((s) => s.connectionStatus === 'online').length;
+  const totalOffline = visibleScreens.length - totalOnline;
 
   // Manage Floors handlers
   const handleCreateFloor = async (e: React.FormEvent) => {
@@ -349,16 +395,18 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
             { id: 'overview', label: 'Overview' },
             { id: 'floors', label: 'Manage Floors' },
             { id: 'departments', label: 'Edit Departments' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id as FloorOverviewTabId)}
-              className={activeTab === tab.id ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-            >
-              {tab.label}
-            </button>
-          ))}
+          ]
+            .filter((tab) => allowedTabs.includes(tab.id))
+            .map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as FloorOverviewTabId)}
+                className={activeTab === tab.id ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+              >
+                {tab.label}
+              </button>
+            ))}
         </div>
       </div>
 
@@ -371,11 +419,11 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           </div>
           <div className="card" style={{ padding: '16px' }}>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 600 }}>Departments</div>
-            <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--dark)', marginTop: '4px' }}>{departments.length}</div>
+            <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--dark)', marginTop: '4px' }}>{visibleDepartments.length}</div>
           </div>
           <div className="card" style={{ padding: '16px' }}>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 600 }}>TVs Online</div>
-            <div style={{ fontSize: '24px', fontWeight: 700, color: '#0E805E', marginTop: '4px' }}>{totalOnline} / {screens.length}</div>
+            <div style={{ fontSize: '24px', fontWeight: 700, color: '#0E805E', marginTop: '4px' }}>{totalOnline} / {visibleScreens.length}</div>
           </div>
           <div className="card" style={{ padding: '16px' }}>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 600 }}>TVs Offline</div>
@@ -489,26 +537,28 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                       }}
                     >
                       No departments assigned to this floor yet.{' '}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('departments')}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          padding: 0,
-                          color: 'var(--primary)',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          textDecoration: 'underline',
-                        }}
-                      >
-                        Assign in Edit Departments
-                      </button>
+                      {allowedTabs.includes('departments') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('departments')}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            color: 'var(--primary)',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                          }}
+                        >
+                          Assign in Edit Departments
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
                       {floor.departments.map((dept) => {
-                        const deptScreens = screens.filter((s) => s.departmentId === dept.id);
+                        const deptScreens = visibleScreens.filter((s) => s.departmentId === dept.id);
                         const online = deptScreens.filter((s) => s.connectionStatus === 'online').length;
                         const offline = deptScreens.length - online;
 
@@ -600,8 +650,9 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
       )}
 
       {/* TAB 2: MANAGE FLOORS */}
-      {activeTab === 'floors' && (
+      {activeTab === 'floors' && allowedTabs.includes('floors') && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {canCreateFloor && (
           <div className="card" style={{ padding: '20px' }}>
             <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dark)', marginBottom: '6px' }}>
               Add New Floor
@@ -664,6 +715,7 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
               </div>
             )}
           </div>
+          )}
 
           <div className="card" style={{ overflow: 'hidden' }}>
             <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -765,49 +817,57 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => handleMoveFloor(index, -1)}
-                          disabled={floorBusy || index === 0}
-                          title="Move Up"
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => handleMoveFloor(index, 1)}
-                          disabled={floorBusy || index === sortedFloors.length - 1}
-                          title="Move Down"
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => {
-                            setFloorError(null);
-                            setFloorMessage(null);
-                            setRenamingFloorId(fl.id);
-                            setRenameValue(fl.name);
-                          }}
-                          disabled={floorBusy}
-                          title="Rename Floor"
-                        >
-                          <Edit2 size={13} />
-                          <span>Rename</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => openDeleteModal(fl)}
-                          disabled={floorBusy}
-                          title="Delete Floor"
-                        >
-                          <Trash2 size={13} color="var(--danger)" />
-                          <span style={{ color: 'var(--danger)' }}>Delete</span>
-                        </button>
+                        {canReorderFloor && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleMoveFloor(index, -1)}
+                              disabled={floorBusy || index === 0}
+                              title="Move Up"
+                            >
+                              <ArrowUp size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleMoveFloor(index, 1)}
+                              disabled={floorBusy || index === sortedFloors.length - 1}
+                              title="Move Down"
+                            >
+                              <ArrowDown size={13} />
+                            </button>
+                          </>
+                        )}
+                        {canRenameFloor && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setFloorError(null);
+                              setFloorMessage(null);
+                              setRenamingFloorId(fl.id);
+                              setRenameValue(fl.name);
+                            }}
+                            disabled={floorBusy}
+                            title="Rename Floor"
+                          >
+                            <Edit2 size={13} />
+                            <span>Rename</span>
+                          </button>
+                        )}
+                        {canDeleteFloor && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => openDeleteModal(fl)}
+                            disabled={floorBusy}
+                            title="Delete Floor"
+                          >
+                            <Trash2 size={13} color="var(--danger)" />
+                            <span style={{ color: 'var(--danger)' }}>Delete</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -845,20 +905,20 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                 style={{ width: '230px' }}
                 aria-label="Filter by floor"
               >
-                <option value="ALL">All Floors ({departments.length})</option>
+                <option value="ALL">All Floors ({visibleDepartments.length})</option>
                 {sortedFloors.map((fl) => (
                   <option key={fl.id} value={fl.id}>
-                    {fl.name} ({departments.filter((d) => d.floorId === fl.id).length})
+                    {fl.name} ({visibleDepartments.filter((d) => d.floorId === fl.id).length})
                   </option>
                 ))}
                 <option value={UNASSIGNED_FLOOR_VALUE}>
-                  Unassigned ({departments.filter((d) => !d.floorId).length})
+                  Unassigned ({visibleDepartments.filter((d) => !d.floorId).length})
                 </option>
               </select>
             </div>
 
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Showing {filteredDepartments.length} of {departments.length} departments
+              Showing {filteredDepartments.length} of {visibleDepartments.length} departments
             </div>
           </div>
 
@@ -893,8 +953,12 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                     <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px' }}>Department</th>
                     <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px' }}>Doctor</th>
                     <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px' }}>Current Floor</th>
-                    <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px', width: '250px' }}>Assign Floor</th>
-                    <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px', textAlign: 'right' }}>Actions</th>
+                    {canInlineDeptFloor && (
+                      <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px', width: '250px' }}>Assign Floor</th>
+                    )}
+                    {canEditDeptBtn && (
+                      <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '12px', textAlign: 'right' }}>Actions</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -925,41 +989,45 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                             {dept.floor || 'Unassigned'}
                           </span>
                         </td>
-                        <td style={{ padding: '12px 16px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <select
-                              className="form-select"
-                              value={dept.floorId ? dept.floorId : UNASSIGNED_FLOOR_VALUE}
-                              onChange={(e) => handleInlineFloorChange(dept, e.target.value)}
-                              disabled={isSaving}
-                              aria-label={`Floor for ${dept.name}`}
-                              style={{ height: '34px', fontSize: '12px' }}
+                        {canInlineDeptFloor && (
+                          <td style={{ padding: '12px 16px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <select
+                                className="form-select"
+                                value={dept.floorId ? dept.floorId : UNASSIGNED_FLOOR_VALUE}
+                                onChange={(e) => handleInlineFloorChange(dept, e.target.value)}
+                                disabled={isSaving}
+                                aria-label={`Floor for ${dept.name}`}
+                                style={{ height: '34px', fontSize: '12px' }}
+                              >
+                                {sortedFloors.map((fl) => (
+                                  <option key={fl.id} value={fl.id}>
+                                    {fl.name}
+                                  </option>
+                                ))}
+                                <option value={UNASSIGNED_FLOOR_VALUE}>Unassigned</option>
+                              </select>
+                              {isSaving && (
+                                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Saving...</span>
+                              )}
+                              {justSaved && !isSaving && (
+                                <span style={{ fontSize: '11px', color: '#0E805E', fontWeight: 600 }}>Saved</span>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                        {canEditDeptBtn && (
+                          <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => setEditingDeptModal(dept)}
                             >
-                              {sortedFloors.map((fl) => (
-                                <option key={fl.id} value={fl.id}>
-                                  {fl.name}
-                                </option>
-                              ))}
-                              <option value={UNASSIGNED_FLOOR_VALUE}>Unassigned</option>
-                            </select>
-                            {isSaving && (
-                              <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Saving...</span>
-                            )}
-                            {justSaved && !isSaving && (
-                              <span style={{ fontSize: '11px', color: '#0E805E', fontWeight: 600 }}>Saved</span>
-                            )}
-                          </div>
-                        </td>
-                        <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => setEditingDeptModal(dept)}
-                          >
-                            <Edit2 size={13} />
-                            <span>Edit</span>
+                              <Edit2 size={13} />
+                              <span>Edit</span>
                           </button>
-                        </td>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}

@@ -93,11 +93,11 @@ export class CampaignRepository {
         INSERT INTO campaigns (
           id, name, description, type, content_type, media_id, media_url, playlist_id,
           priority, interval_minutes, display_duration_seconds, video_muted, days_of_week,
-          start_date, end_date, start_time, end_time, status, created_at
+          start_date, end_date, start_time, end_time, status, created_by, created_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?
         )
       `).run(
         id,
@@ -118,6 +118,7 @@ export class CampaignRepository {
         campaign.startTime || null,
         campaign.endTime || null,
         campaign.status || 'active',
+        campaign.createdBy || null,
         createdAt
       );
 
@@ -221,6 +222,7 @@ export class CampaignRepository {
       startTime: r.start_time || undefined,
       endTime: r.end_time || undefined,
       status: r.status as any,
+      createdBy: r.created_by || null,
       createdAt: r.created_at,
     };
   }

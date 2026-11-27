@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Department, Floor, VisitingSlot } from '../types';
+import { AuthUser, Department, Floor, VisitingSlot } from '../types';
 import { AlertCircle, Clock, Layers, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../services/api';
 import {
@@ -12,6 +12,7 @@ import {
   validateDepartmentSchedule,
 } from '../utils/visitingHours';
 import { DOCTOR_NOTICE_THEMES } from '../utils/doctorThemes';
+import { usePermissions } from '../context/PermissionContext';
 
 export const UNASSIGNED_FLOOR_VALUE = '__UNASSIGNED__';
 
@@ -19,6 +20,7 @@ interface DepartmentFormModalProps {
   isOpen: boolean;
   editingDept: Department | null;
   floors: Floor[];
+  currentUser?: AuthUser | null;
   onClose: () => void;
   onSaved: (department?: Department) => void;
   onNavigateToManageFloors?: () => void;
@@ -36,6 +38,14 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
   onSaved,
   onNavigateToManageFloors,
 }) => {
+  const { can, canAccessPage } = usePermissions();
+  const canBasic = can('departments.basicInfo.edit');
+  const canDoctorName = can('departments.doctorName.edit');
+  const canChangeFloor = can('departments.floor.change');
+  const canQueueUrl = can('departments.queueUrl.edit');
+  const canVisitingHours = can('departments.visitingTime.edit');
+  const canGoManageFloors = canAccessPage('floor-overview') && can('floorOverview.manageFloors.view');
+  const hasAnyEditableSection = canBasic || canDoctorName || canChangeFloor || canQueueUrl || canVisitingHours;
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [floorChoice, setFloorChoice] = useState('');
@@ -51,6 +61,12 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen && !hasAnyEditableSection) {
+      onClose();
+    }
+  }, [isOpen, hasAnyEditableSection, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -140,42 +156,84 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-
-    if (!floorChoice) {
-      setFormError('Please select a floor or Unassigned.');
+    if (!hasAnyEditableSection) {
+      setFormError('You do not have permission to edit any department fields.');
       return;
     }
 
-    const resolvedFloorId = floorChoice === UNASSIGNED_FLOOR_VALUE ? null : floorChoice;
-    if (resolvedFloorId !== null && !floors.some((f) => f.id === resolvedFloorId)) {
-      setFormError('Selected floor no longer exists. Please choose another floor or Unassigned.');
-      return;
+    const payload: Record<string, any> = {};
+
+    if (canBasic) {
+      const nextName = name.trim();
+      const nextCode = code.trim();
+      const nextDesc = description.trim();
+      if (!editingDept || nextName !== editingDept.name) payload.name = nextName;
+      if (!editingDept || nextCode.toUpperCase() !== editingDept.code) payload.code = nextCode;
+      if (!editingDept || nextDesc !== (editingDept.description || '')) payload.description = nextDesc;
+    }
+    if (canDoctorName) {
+      const nextDoc = doctorName.trim();
+      if (!editingDept || nextDoc !== (editingDept.doctorName || '')) payload.doctorName = nextDoc;
+    }
+    if (canChangeFloor) {
+      if (!floorChoice) {
+        setFormError('Please select a floor or Unassigned.');
+        return;
+      }
+
+      const resolvedFloorId = floorChoice === UNASSIGNED_FLOOR_VALUE ? null : floorChoice;
+      if (resolvedFloorId !== null && !floors.some((f) => f.id === resolvedFloorId)) {
+        setFormError('Selected floor no longer exists. Please choose another floor or Unassigned.');
+        return;
+      }
+      if (!editingDept || resolvedFloorId !== (editingDept.floorId ?? null)) {
+        payload.floorId = resolvedFloorId;
+      }
     }
 
-    const check = validateDepartmentSchedule({
-      scheduleEnabled,
-      visitingDays,
-      visitingSlots,
-      offHoursMessage,
-    });
-    if (!check.valid) {
-      setFormError(check.error || 'Invalid visiting schedule.');
-      return;
+    if (canQueueUrl) {
+      const nextUrl = defaultQueueUrl.trim();
+      if (!editingDept || nextUrl !== editingDept.defaultQueueUrl) {
+        payload.defaultQueueUrl = nextUrl;
+      }
     }
 
-    const payload = {
-      name: name.trim(),
-      code: code.trim(),
-      floorId: resolvedFloorId,
-      doctorName: doctorName.trim(),
-      description: description.trim(),
-      defaultQueueUrl: defaultQueueUrl.trim(),
-      scheduleEnabled,
-      visitingDays,
-      visitingSlots,
-      offHoursTitle: offHoursTitle.trim() || DEFAULT_OFF_HOURS_TITLE,
-      offHoursMessage: offHoursMessage.trim(),
-    };
+    if (canVisitingHours) {
+      const check = validateDepartmentSchedule({
+        scheduleEnabled,
+        visitingDays,
+        visitingSlots,
+        offHoursMessage,
+      });
+      if (!check.valid) {
+        setFormError(check.error || 'Invalid visiting schedule.');
+        return;
+      }
+      const nextTitle = offHoursTitle.trim() || DEFAULT_OFF_HOURS_TITLE;
+      const nextMsg = offHoursMessage.trim();
+      const origDays = editingDept?.visitingDays || DEFAULT_VISITING_DAYS;
+      const origSlots = editingDept?.visitingSlots || DEFAULT_VISITING_SLOTS;
+      if (!editingDept || Boolean(scheduleEnabled) !== Boolean(editingDept.scheduleEnabled)) {
+        payload.scheduleEnabled = scheduleEnabled;
+      }
+      if (!editingDept || JSON.stringify(visitingDays) !== JSON.stringify(origDays)) {
+        payload.visitingDays = visitingDays;
+      }
+      if (!editingDept || JSON.stringify(visitingSlots) !== JSON.stringify(origSlots)) {
+        payload.visitingSlots = visitingSlots;
+      }
+      if (!editingDept || nextTitle !== (editingDept.offHoursTitle || DEFAULT_OFF_HOURS_TITLE)) {
+        payload.offHoursTitle = nextTitle;
+      }
+      if (!editingDept || nextMsg !== (editingDept.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE)) {
+        payload.offHoursMessage = nextMsg;
+      }
+    }
+
+    if (editingDept && Object.keys(payload).length === 0) {
+      onClose();
+      return;
+    }
 
     setLoading(true);
     try {
@@ -237,6 +295,8 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
               </div>
             )}
 
+            {canBasic && (
+            <>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Department Name</label>
@@ -262,8 +322,12 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                 />
               </div>
             </div>
+            </>
+            )}
 
+            {(canDoctorName || canChangeFloor) && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              {canDoctorName && (
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Doctor Name</label>
                 <input
@@ -274,7 +338,9 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                   placeholder="Enter assigned doctor name"
                 />
               </div>
+              )}
 
+              {canChangeFloor && (
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Floor Location</label>
                 <select
@@ -291,7 +357,7 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                   ))}
                   <option value={UNASSIGNED_FLOOR_VALUE}>Unassigned</option>
                 </select>
-                {floors.length === 0 && (
+                {floors.length === 0 && canGoManageFloors && (
                   <div
                     style={{
                       marginTop: '6px',
@@ -305,7 +371,7 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                   >
                     <Layers size={12} color="var(--primary)" />
                     <span>No floors created yet.</span>
-                    {onNavigateToManageFloors ? (
+                    {onNavigateToManageFloors && (
                       <button
                         type="button"
                         onClick={() => {
@@ -325,19 +391,28 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                       >
                         Go to Manage Floors
                       </button>
-                    ) : (
-                      <a
-                        href="/floor-overview/floors"
-                        style={{ color: 'var(--primary)', fontWeight: 600, textDecoration: 'underline' }}
-                      >
-                        Go to Manage Floors
-                      </a>
                     )}
                   </div>
                 )}
               </div>
+              )}
             </div>
+            )}
 
+            {canBasic && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Description (Optional)</label>
+              <textarea
+                className="form-textarea"
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Brief description of the department..."
+              />
+            </div>
+            )}
+
+            {canQueueUrl && (
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label">Doctor OPD Queue URL</label>
               <input
@@ -349,19 +424,10 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                 required
               />
             </div>
-
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Description (Optional)</label>
-              <textarea
-                className="form-textarea"
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Brief description of the department..."
-              />
-            </div>
+            )}
 
             {/* Visiting Time Section */}
+            {canVisitingHours && (
             <div
               style={{
                 marginTop: '4px',
@@ -631,15 +697,18 @@ export const DepartmentFormModal: React.FC<DepartmentFormModalProps> = ({
                 })()}
               </div>
             </div>
+            )}
           </div>
 
           <div className="modal-footer">
             <button type="button" className="btn btn-outline btn-sm" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
-              {loading ? 'Saving...' : editingDept ? 'Save Changes' : 'Create Department'}
-            </button>
+            {hasAnyEditableSection && (
+              <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
+                {loading ? 'Saving...' : editingDept ? 'Save Changes' : 'Create Department'}
+              </button>
+            )}
           </div>
         </form>
       </div>

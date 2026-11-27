@@ -1,29 +1,37 @@
 import React, { useState } from 'react';
-import { FileText, Clock, Search, Filter, ShieldCheck, CheckCircle2 } from 'lucide-react';
-import { AuditLog } from '../types';
+import { Search } from 'lucide-react';
+import { AuditLog, AuthUser } from '../types';
+import { usePermissions } from '../context/PermissionContext';
 
 interface AuditLogsPageProps {
   logs: AuditLog[];
+  currentUser?: AuthUser | null;
 }
 
 export const AuditLogsPage: React.FC<AuditLogsPageProps> = ({ logs }) => {
+  const { can } = usePermissions();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAction, setSelectedAction] = useState<string>('all');
   const [selectedUser, setSelectedUser] = useState<string>('all');
 
+  const canFilter = can('audit.filter');
+
   const actionTypes = Array.from(new Set(logs.map((l) => l.action)));
+  const operatorNames = Array.from(new Set(logs.map((l) => l.userId || 'Admin')));
 
-  const filteredLogs = logs.filter((log) => {
-    const matchesSearch =
-      log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.entity.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.entityId.toLowerCase().includes(searchTerm.toLowerCase());
+  const filteredLogs = canFilter
+    ? logs.filter((log) => {
+        const matchesSearch =
+          log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          log.entity.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          log.entityId.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesAction = selectedAction === 'all' || log.action === selectedAction;
-    const matchesUser = selectedUser === 'all' || (log.userId || 'Admin') === selectedUser;
+        const matchesAction = selectedAction === 'all' || log.action === selectedAction;
+        const matchesUser = selectedUser === 'all' || (log.userId || 'Admin') === selectedUser;
 
-    return matchesSearch && matchesAction && matchesUser;
-  });
+        return matchesSearch && matchesAction && matchesUser;
+      })
+    : logs;
 
   return (
     <div style={{ padding: '28px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -38,46 +46,51 @@ export const AuditLogsPage: React.FC<AuditLogsPageProps> = ({ logs }) => {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="card" style={{ padding: '16px 20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-          <div className="search-bar" style={{ minWidth: '260px', flex: '1 1 260px' }}>
-            <Search size={15} color="var(--text-muted)" />
-            <input
-              type="text"
-              placeholder="Search audit trail, entity ID, or operation details..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
+      {canFilter && (
+        <div className="card" style={{ padding: '16px 20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+            <div className="search-bar" style={{ minWidth: '260px', flex: '1 1 260px' }}>
+              <Search size={15} color="var(--text-muted)" />
+              <input
+                type="text"
+                placeholder="Search audit trail, entity ID, or operation details..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
 
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <select
-              className="form-select"
-              style={{ width: 'auto', minWidth: '150px' }}
-              value={selectedAction}
-              onChange={(e) => setSelectedAction(e.target.value)}
-            >
-              <option value="all">All Actions</option>
-              {actionTypes.map((act) => (
-                <option key={act} value={act}>
-                  {act}
-                </option>
-              ))}
-            </select>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <select
+                className="form-select"
+                style={{ width: 'auto', minWidth: '150px' }}
+                value={selectedAction}
+                onChange={(e) => setSelectedAction(e.target.value)}
+              >
+                <option value="all">All Actions</option>
+                {actionTypes.map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              className="form-select"
-              style={{ width: 'auto', minWidth: '130px' }}
-              value={selectedUser}
-              onChange={(e) => setSelectedUser(e.target.value)}
-            >
-              <option value="all">All Operators</option>
-              <option value="Admin">Admin</option>
-              <option value="System">System / Engine</option>
-            </select>
+              <select
+                className="form-select"
+                style={{ width: 'auto', minWidth: '130px' }}
+                value={selectedUser}
+                onChange={(e) => setSelectedUser(e.target.value)}
+              >
+                <option value="all">All Operators</option>
+                {operatorNames.map((op) => (
+                  <option key={op} value={op}>
+                    {op}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Audit Log Table */}
       <div className="table-container">

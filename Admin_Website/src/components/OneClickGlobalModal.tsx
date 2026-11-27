@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, Megaphone, CheckCircle2, Tv, Clock, AlertCircle } from 'lucide-react';
 import { MediaItem } from '../types';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface OneClickGlobalModalProps {
   isOpen: boolean;
@@ -16,17 +17,33 @@ export const OneClickGlobalModal: React.FC<OneClickGlobalModalProps> = ({
   mediaList,
   onBroadcastSuccess,
 }) => {
-  if (!isOpen) return null;
+  const { can, filterAllowedMedia } = usePermissions();
+  const canBroadcast = can('header.broadcastAll');
+  const visibleMedia = useMemo(() => filterAllowedMedia(mediaList), [filterAllowedMedia, mediaList]);
+
+  useEffect(() => {
+    if (isOpen && !canBroadcast) {
+      onClose();
+    }
+  }, [isOpen, canBroadcast, onClose]);
 
   const [campaignName, setCampaignName] = useState('Hospital-Wide Informational Broadcast');
-  const [selectedMediaId, setSelectedMediaId] = useState(mediaList[0]?.id || '');
+  const [selectedMediaId, setSelectedMediaId] = useState(visibleMedia[0]?.id || '');
   const [duration, setDuration] = useState(30);
   const [priority, setPriority] = useState(85);
   const [loading, setLoading] = useState(false);
   const [resultTelemetry, setResultTelemetry] = useState<{ received: number; playing: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedMedia = mediaList.find((m) => m.id === selectedMediaId);
+  useEffect(() => {
+    if (!visibleMedia.some((m) => m.id === selectedMediaId)) {
+      setSelectedMediaId(visibleMedia[0]?.id || '');
+    }
+  }, [visibleMedia, selectedMediaId]);
+
+  if (!isOpen || !canBroadcast) return null;
+
+  const selectedMedia = visibleMedia.find((m) => m.id === selectedMediaId);
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,10 +171,10 @@ export const OneClickGlobalModal: React.FC<OneClickGlobalModalProps> = ({
                 onChange={(e) => setSelectedMediaId(e.target.value)}
                 required
               >
-                {mediaList.length === 0 ? (
+                {visibleMedia.length === 0 ? (
                   <option value="">No media available in library</option>
                 ) : (
-                  mediaList.map((m) => (
+                  visibleMedia.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.title} ({m.type.toUpperCase()})
                     </option>
@@ -238,7 +255,7 @@ export const OneClickGlobalModal: React.FC<OneClickGlobalModalProps> = ({
             <button
               type="submit"
               className="btn btn-primary btn-sm"
-              disabled={loading || mediaList.length === 0}
+              disabled={loading || visibleMedia.length === 0}
             >
               <Megaphone size={14} />
               <span>{loading ? 'Transmitting...' : 'Broadcast Now'}</span>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Video,
   Tv,
@@ -11,10 +11,11 @@ import {
   Clock,
   CalendarOff,
 } from 'lucide-react';
-import { Screen, Department, Campaign, Playlist, MediaItem, DoctorScheduleEvaluation } from '../types';
+import { AuthUser, Screen, Department, Campaign, Playlist, MediaItem, DoctorScheduleEvaluation } from '../types';
 import { evaluateDoctorSchedule, formatScreenContentLabel } from '../utils/visitingHours';
 import { getDoctorNoticeTheme } from '../utils/doctorThemes';
 import { api } from '../services/api';
+import { usePermissions } from '../context/PermissionContext';
 
 interface LiveFeedsProps {
   screens: Screen[];
@@ -25,6 +26,7 @@ interface LiveFeedsProps {
   hospitalName?: string;
   hospitalBranch?: string;
   supportPhone?: string;
+  currentUser?: AuthUser | null;
   onRefresh: () => void;
   onOpenGlobalModal: () => void;
   onSelectScreen: (screen: Screen) => void;
@@ -39,16 +41,41 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
   onRefresh,
   onSelectScreen,
 }) => {
+  const {
+    can,
+    filterAllowedScreens,
+    filterAllowedDepartments,
+    canAccessScreen,
+  } = usePermissions();
+  const canRefresh = can('liveFeeds.refresh');
+  const canCapture = can('liveFeeds.snapshot');
+  const canFullscreen = can('liveFeeds.fullscreen');
+  const canOpenDetail = can('liveFeeds.screenDetail.open');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [gridCols, setGridCols] = useState<number>(3); // 2, 3, or 4 columns
   const [fullscreenFeed, setFullscreenFeed] = useState<Screen | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  const visibleScreens = useMemo(
+    () => filterAllowedScreens(screens),
+    [filterAllowedScreens, screens]
+  );
+  const visibleDepartments = useMemo(
+    () => filterAllowedDepartments(departments),
+    [filterAllowedDepartments, departments]
+  );
+
   useEffect(() => {
     const timer = setInterval(() => setNowTick(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (fullscreenFeed && (!canFullscreen || !canAccessScreen(fullscreenFeed))) {
+      setFullscreenFeed(null);
+    }
+  }, [fullscreenFeed, canFullscreen, canAccessScreen]);
 
   const nowDate = new Date(nowTick);
 
@@ -189,7 +216,7 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
     );
   };
 
-  const filteredScreens = screens.filter(
+  const filteredScreens = visibleScreens.filter(
     (s) => selectedDept === 'all' || s.departmentId === selectedDept
   );
 
@@ -230,7 +257,7 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
             onChange={(e) => setSelectedDept(e.target.value)}
           >
             <option value="all">All Departments</option>
-            {departments.map((d) => (
+            {visibleDepartments.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
               </option>
@@ -259,14 +286,16 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
             ))}
           </div>
 
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={onRefresh}
-            disabled={isRefreshing}
-          >
-            <RefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
-            <span>Refresh</span>
-          </button>
+          {canRefresh && (
+            <button
+              className="btn btn-outline btn-sm"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+            >
+              <RefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
+              <span>Refresh</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -397,23 +426,25 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
                   </div>
 
                   {/* Enlarge Button */}
-                  <button
-                    onClick={() => setFullscreenFeed(screen)}
-                    style={{
-                      position: 'absolute',
-                      bottom: '8px',
-                      right: '8px',
-                      padding: '4px',
-                      borderRadius: '4px',
-                      backgroundColor: 'rgba(0, 0, 0, 0.7)',
-                      color: '#FFFFFF',
-                      border: 'none',
-                      cursor: 'pointer',
-                    }}
-                    title="Fullscreen Preview"
-                  >
-                    <Maximize2 size={13} />
-                  </button>
+                  {canFullscreen && (
+                    <button
+                      onClick={() => setFullscreenFeed(screen)}
+                      style={{
+                        position: 'absolute',
+                        bottom: '8px',
+                        right: '8px',
+                        padding: '4px',
+                        borderRadius: '4px',
+                        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        cursor: 'pointer',
+                      }}
+                      title="Fullscreen Preview"
+                    >
+                      <Maximize2 size={13} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Footer Controls */}
@@ -432,23 +463,27 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => handleCaptureSnapshot(screen.id)}
-                      title="Request Snapshot"
-                      style={{ padding: '3px 8px', fontSize: '11px' }}
-                    >
-                      Capture
-                    </button>
+                    {canCapture && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => handleCaptureSnapshot(screen.id)}
+                        title="Request Snapshot"
+                        style={{ padding: '3px 8px', fontSize: '11px' }}
+                      >
+                        Capture
+                      </button>
+                    )}
 
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => onSelectScreen(screen)}
-                      style={{ padding: '3px 8px', fontSize: '11px' }}
-                    >
-                      <Sliders size={11} />
-                      <span>Control</span>
-                    </button>
+                    {canOpenDetail && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => onSelectScreen(screen)}
+                        style={{ padding: '3px 8px', fontSize: '11px' }}
+                      >
+                        <Sliders size={11} />
+                        <span>Control</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -13,9 +13,12 @@ import {
   X,
   Layers,
   Settings,
-  Activity,
   User,
+  Users,
 } from 'lucide-react';
+import { AuthUser } from '../types';
+import { AdminPageId } from '../utils/adminRoutes';
+import { usePermissions } from '../context/PermissionContext';
 
 interface SidebarProps {
   activeTab: string;
@@ -25,6 +28,7 @@ interface SidebarProps {
   hasActiveEmergency?: boolean;
   hospitalName?: string;
   hospitalBranch?: string;
+  currentUser: AuthUser | null;
   onLogout?: () => void;
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -42,21 +46,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen,
   onCloseMobile,
 }) => {
-  const menuItems = [
+  const { user, can, canAccessPage } = usePermissions();
+
+  const canSeeScreensBadge = can('screens.view') && (can('header.tvStatusBadge') || totalScreensCount > 0);
+  const canSeeEmergencyBadge = Boolean(hasActiveEmergency && can('emergency.view'));
+
+  const allMenuItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'floor-overview', label: 'Floor Overview', icon: Layers },
     {
       id: 'emergency',
       label: 'Emergency Alerts',
       icon: AlertTriangle,
-      badge: hasActiveEmergency ? 'ACTIVE' : undefined,
+      badge: canSeeEmergencyBadge ? 'ACTIVE' : undefined,
       isEmergency: true,
     },
     {
       id: 'screens',
       label: 'Screens / TVs',
       icon: Tv,
-      badge: `${onlineScreensCount}/${totalScreensCount}`,
+      badge: canSeeScreensBadge ? `${onlineScreensCount}/${totalScreensCount}` : undefined,
     },
     {
       id: 'live-feeds',
@@ -72,7 +81,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'campaigns', label: 'Campaigns & Ads', icon: Megaphone },
     { id: 'audit', label: 'Audit Logs', icon: FileText },
     { id: 'settings', label: 'Settings', icon: Settings },
+    ...(can('users.manage') ? [{ id: 'users', label: 'Users', icon: Users }] : []),
   ];
+
+  const menuItems = allMenuItems.filter((item) =>
+    item.id === 'users' ? can('users.manage') : canAccessPage(item.id as AdminPageId)
+  );
 
   return (
     <>
@@ -225,7 +239,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }
                 }}
               >
-                {/* Active Indicator Bar */}
                 {isActive && (
                   <div
                     style={{
@@ -246,7 +259,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     color={
                       isActive
                         ? 'var(--primary)'
-                        : item.isEmergency && hasActiveEmergency
+                        : item.isEmergency && canSeeEmergencyBadge
                         ? 'var(--danger)'
                         : 'var(--text-secondary)'
                     }
@@ -270,14 +283,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : isActive
                         ? '#FFFFFF'
                         : '#EDE8F2',
-                      color: item.isEmergency || item.isLive
-                        ? 'var(--danger)'
-                        : 'var(--primary)',
-                      border: item.isEmergency
-                        ? '1px solid #F8C8CB'
-                        : item.isLive
-                        ? '1px solid #F8C8CB'
-                        : '1px solid #E2D7E9',
+                      color: item.isEmergency || item.isLive ? 'var(--danger)' : 'var(--primary)',
+                      border:
+                        item.isEmergency || item.isLive
+                          ? '1px solid #F8C8CB'
+                          : '1px solid #E2D7E9',
                     }}
                   >
                     {item.badge}
@@ -288,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </nav>
 
-        {/* Bottom Section: Connection Status + Admin Profile */}
+        {/* Bottom Section: Connection Status + User Identity */}
         <div
           style={{
             padding: '14px 16px',
@@ -299,7 +309,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             gap: '12px',
           }}
         >
-          {/* Connection Status Indicator */}
           <div
             style={{
               display: 'flex',
@@ -322,7 +331,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Central Engine Connected</span>
           </div>
 
-          {/* Admin Profile & Logout */}
           <div
             style={{
               display: 'flex',
@@ -332,7 +340,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               borderTop: '1px solid #EAE5F0',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
               <div
                 style={{
                   width: '28px',
@@ -345,16 +353,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   justifyContent: 'center',
                   fontSize: '12px',
                   fontWeight: 600,
+                  flexShrink: 0,
                 }}
               >
                 <User size={15} />
               </div>
-              <div>
-                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--dark)' }}>
-                  Admin
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--dark)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {user?.name || 'Admin'}
                 </div>
                 <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                  Super Admin
+                  {can('users.manage') ? 'Super Admin' : 'Sub-User'}
                 </div>
               </div>
             </div>

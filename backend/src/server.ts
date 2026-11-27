@@ -14,7 +14,7 @@ import { Logger } from './services/logger';
 import { pairingService } from './services/pairingService';
 
 
-import screensRouter from './routes/screens.routes';
+import screensRouter, { screenDeviceAckRouter } from './routes/screens.routes';
 import departmentsRouter from './routes/departments.routes';
 import floorsRouter from './routes/floors.routes';
 import mediaRouter from './routes/media.routes';
@@ -24,7 +24,29 @@ import displayRouter from './routes/display.routes';
 import auditRouter from './routes/audit.routes';
 import emergencyRouter from './routes/emergency.routes';
 import settingsRouter from './routes/settings.routes';
-import { settingsRepo, verifySecretScrypt } from './db/repositories/settingsRepository';
+import usersRouter from './routes/users.routes';
+import { getAttemptKeyForEmail, getAttemptKeyForSuperAdmin, normalizeEmail, userRepo } from './db/repositories/userRepository';
+import {
+  createSession,
+  deleteSession,
+  extractBearerToken,
+  getActiveSuperAdminEmail,
+  invalidateOtherAdminSessions,
+  invalidateUserSessions,
+  isSuperAdminEmail,
+  requireAdminAuth,
+  requireSuperAdmin,
+  resolvePrincipalForToken,
+  verifyCurrentPasswordAndPin,
+  verifySuperAdminPasswordOnly,
+} from './services/authService';
+import {
+  PERMISSION_REGISTRY,
+  PERMISSION_TEMPLATES,
+  canAccessScreenSocketTelemetry,
+  createSuperAdminPrincipal,
+} from './services/permissions';
+import { disconnectUserSockets, emitAdminEvent, setSocketServer } from './services/socketPermissions';
 import { getSystemNow, isTestClockAllowed, setTestClockIso } from './utils/testClock';
 import { resolverService } from './services/resolverService';
 
@@ -100,8 +122,12 @@ export const io = new SocketIOServer(server, {
     credentials: true,
   },
 });
+setSocketServer(io);
 
 app.disable('x-powered-by'); // Don't leak Express version
+// Trust exactly 1 reverse proxy hop (e.g. Render proxy) so req.ip reflects the real client IP without allowing arbitrary spoofing
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 1);
+app.set('trust proxy', Number.isFinite(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 1);
 app.use(cors(corsOptions));
 // Handle preflight OPTIONS requests across all routes
 app.options('*', cors(corsOptions));
@@ -139,171 +165,171 @@ const loginRateLimiter = createRateLimiter(
   'Too many login attempts. Please try again later.'
 );
 
-// ─── Admin token authentication middleware ──────────────────────────────────
-// Active admin sessions (SQLite backed so it survives server restarts)
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const adminSessions = new Map<string, { createdAt: number }>();
+// Re-export auth helpers for existing callers cleanly
+export { getActiveSuperAdminEmail as getActiveAdminEmail, invalidateOtherAdminSessions, verifyCurrentPasswordAndPin };
 
-export function createAdminSession(): string {
-  const token = `ADM-${crypto.randomBytes(32).toString('hex')}`;
-  const now = Date.now();
-  adminSessions.set(token, { createdAt: now });
-  try {
-    sqlite.prepare('INSERT OR REPLACE INTO admin_sessions (token, created_at) VALUES (?, ?)').run(token, now);
-  } catch (err: any) {
-    Logger.warn(`[Auth] Failed to persist admin session to SQLite: ${err.message}`);
-  }
-  return token;
-}
-
-const deleteExpiredSession = (token: string) => {
-  adminSessions.delete(token);
-  try {
-    sqlite.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
-  } catch {}
-};
-
-const isValidAdminToken = (token: string): boolean => {
-  if (!token) return false;
-  const now = Date.now();
-  const memSession = adminSessions.get(token);
-  if (memSession) {
-    if (now - memSession.createdAt < SESSION_TTL_MS) {
-      return true;
-    }
-    deleteExpiredSession(token);
-    return false;
-  }
-  try {
-    const row = sqlite.prepare('SELECT token, created_at FROM admin_sessions WHERE token = ?').get(token) as
-      | { token: string; created_at: number }
-      | undefined;
-    if (row) {
-      // 24-hour expiration
-      if (now - row.created_at < SESSION_TTL_MS) {
-        adminSessions.set(token, { createdAt: row.created_at });
-        return true;
-      }
-      deleteExpiredSession(token);
-    }
-  } catch {}
-  return false;
-};
-
-const requireAdminAuth = (req: Request, res: Response, next: NextFunction) => {
-  // Always let preflight OPTIONS requests pass through
-  if (req.method === 'OPTIONS') {
-    return next();
-  }
-  const authHeader = req.headers.authorization;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-admin-token'] as string);
-  if (token && isValidAdminToken(token)) {
-    return next();
-  }
-  return res.status(401).json({ success: false, message: 'Unauthorized. Admin session required.' });
-};
-
-const safeEqual = (a: string, b: string): boolean => {
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-};
-
-export function getActiveAdminEmail(): string | null {
-  const stored = settingsRepo.getStoredCredentialHashes();
-  return stored.email || process.env.ADMIN_EMAIL?.trim() || null;
-}
-
-export function verifyCurrentPasswordAndPin(
-  password: string,
-  pin: string
-): { configured: boolean; valid: boolean; email: string | null } {
-  const stored = settingsRepo.getStoredCredentialHashes();
-  if (stored.passwordHash && stored.pinHash) {
-    const email = stored.email || process.env.ADMIN_EMAIL?.trim() || null;
-    const ok = verifySecretScrypt(password, stored.passwordHash) && verifySecretScrypt(pin, stored.pinHash);
-    return { configured: true, valid: ok, email };
-  }
-
-  const envEmail = process.env.ADMIN_EMAIL?.trim() || null;
-  const envPass = process.env.ADMIN_PASSWORD?.trim();
-  const envPin = process.env.ADMIN_PIN?.trim();
-  if (!envEmail || !envPass || !envPin) {
-    return { configured: false, valid: false, email: null };
-  }
-  const ok = safeEqual(password, envPass) && safeEqual(pin, envPin);
-  return { configured: true, valid: ok, email: envEmail };
-}
-
-export function invalidateOtherAdminSessions(keepToken: string): number {
-  let removed = 0;
-  for (const token of Array.from(adminSessions.keys())) {
-    if (token !== keepToken) {
-      adminSessions.delete(token);
-      removed++;
-    }
-  }
-  try {
-    const res = sqlite.prepare('DELETE FROM admin_sessions WHERE token != ?').run(keepToken || '');
-    removed = Math.max(removed, res.changes);
-  } catch (err: any) {
-    Logger.warn(`[Auth] Failed to prune other sessions from SQLite: ${err.message}`);
-  }
-  return removed;
-}
-
-// ─── Admin login route (server-side credential check) ──────────────────────
+// ─── Unified Login (Super Admin: Email + Password + PIN; Sub-Users: Email + Password) ─
 app.post('/api/auth/login', loginRateLimiter, (req: Request, res: Response) => {
-  const stored = settingsRepo.getStoredCredentialHashes();
-  const hasStoredCreds = Boolean(stored.passwordHash && stored.pinHash && stored.email);
-
-  const ADMIN_EMAIL = hasStoredCreds ? stored.email! : process.env.ADMIN_EMAIL?.trim();
-  const ADMIN_PASS = process.env.ADMIN_PASSWORD?.trim();
-  const ADMIN_PIN = process.env.ADMIN_PIN?.trim();
-
-  if (!hasStoredCreds && (!ADMIN_EMAIL || !ADMIN_PASS || !ADMIN_PIN)) {
-    const missing = [
-      !ADMIN_EMAIL && 'ADMIN_EMAIL',
-      !ADMIN_PASS && 'ADMIN_PASSWORD',
-      !ADMIN_PIN && 'ADMIN_PIN',
-    ].filter(Boolean);
-    Logger.error(`[Auth] Admin login failed: missing required environment variable(s): ${missing.join(', ')}`);
-    return res.status(503).json({
-      success: false,
-      message: 'Admin authentication is not configured on the server.',
-    });
-  }
-
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
   const pin = req.body?.pin !== undefined && req.body?.pin !== null ? String(req.body.pin).trim() : '';
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
 
-  if (!email || !password || !pin) {
-    return res.status(400).json({ success: false, message: 'Email, password, and PIN are required.' });
+  if (!email || !password) {
+    return res.status(400).json({ success: false, message: 'Email and password are required.' });
   }
 
-  const emailOk = safeEqual(email, ADMIN_EMAIL!);
-  const passAndPinOk = hasStoredCreds
-    ? verifySecretScrypt(password, stored.passwordHash!) && verifySecretScrypt(pin, stored.pinHash!)
-    : safeEqual(password, ADMIN_PASS!) && safeEqual(pin, ADMIN_PIN!);
-
-  if (!emailOk || !passAndPinOk) {
-    return res.status(401).json({ success: false, message: 'Invalid credentials or PIN' });
+  const isSa = isSuperAdminEmail(email);
+  // SA lockout is scoped per (email + client IP) so outsiders cannot lock out the real SA from another IP
+  const attemptKey = isSa ? getAttemptKeyForSuperAdmin(email, clientIp) : getAttemptKeyForEmail(email);
+  const lockCheck = userRepo.checkLockout(attemptKey);
+  if (lockCheck.locked) {
+    const mins = Math.max(1, Math.ceil(lockCheck.retryAfterSeconds / 60));
+    return res.status(429).json({
+      success: false,
+      locked: true,
+      retryAfterSeconds: lockCheck.retryAfterSeconds,
+      message: `Too many failed login attempts. Login is locked for ${mins} minute(s).`,
+    });
   }
 
-  const token = createAdminSession();
-  return res.json({ success: true, token, email: ADMIN_EMAIL });
+  if (isSa) {
+    const saPassCheck = verifySuperAdminPasswordOnly(password);
+    if (!saPassCheck.configured) {
+      Logger.error('[Auth] Admin login failed: Super Admin credentials are not configured on the server.');
+      return res.status(503).json({
+        success: false,
+        message: 'Admin authentication is not configured on the server.',
+      });
+    }
+
+    if (!saPassCheck.valid) {
+      const failRes = userRepo.recordLoginFailure(attemptKey);
+      if (failRes.locked) {
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          retryAfterSeconds: failRes.retryAfterSeconds,
+          message: 'Too many failed login attempts. Login is locked for 15 minutes.',
+        });
+      }
+      return res.status(401).json({ success: false, message: 'Invalid credentials' });
+    }
+
+    // Valid SA email + password, now require 6-digit PIN (never revealed before valid password)
+    if (!pin) {
+      return res.json({ success: false, requiresPin: true });
+    }
+
+    const pinCheck = verifyCurrentPasswordAndPin(password, pin);
+    if (!pinCheck.valid || !pinCheck.email) {
+      const failRes = userRepo.recordLoginFailure(attemptKey);
+      if (failRes.locked) {
+        return res.status(429).json({
+          success: false,
+          locked: true,
+          retryAfterSeconds: failRes.retryAfterSeconds,
+          message: 'Too many failed login attempts. Login is locked for 15 minutes.',
+        });
+      }
+      return res.status(401).json({ success: false, message: 'Invalid credentials' });
+    }
+
+    userRepo.clearLoginFailures(attemptKey);
+    const token = createSession('SUPER_ADMIN', 'super_admin');
+    const principal = createSuperAdminPrincipal(pinCheck.email);
+    return res.json({ success: true, token, email: principal.email, user: principal });
+  }
+
+  // Non-SA: authenticate against active sub-users (email + password only)
+  const subUser = userRepo.verifyLogin(email, password);
+  if (!subUser) {
+    const failRes = userRepo.recordLoginFailure(attemptKey);
+    if (failRes.locked) {
+      return res.status(429).json({
+        success: false,
+        locked: true,
+        retryAfterSeconds: failRes.retryAfterSeconds,
+        message: 'Too many failed login attempts. Login is locked for 15 minutes.',
+      });
+    }
+    return res.status(401).json({ success: false, message: 'Invalid credentials' });
+  }
+
+  userRepo.clearLoginFailures(attemptKey);
+  userRepo.recordLastLogin(subUser.id);
+  const token = createSession(subUser.id, 'sub_user');
+  const principal = {
+    userId: subUser.id,
+    email: subUser.email,
+    name: subUser.name,
+    role: 'sub_user' as const,
+    isSuperAdmin: false,
+    canChangeOwnPassword: subUser.canChangeOwnPassword,
+    permissions: subUser.permissions,
+  };
+  return res.json({ success: true, token, email: principal.email, user: principal });
 });
 
-// ─── Admin logout ───────────────────────────────────────────────────────────
+// ─── Current Authenticated User Session Info & Central Permission Registry ─
+app.get('/api/auth/me', requireAdminAuth, (req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    user: req.authUser,
+    registry: PERMISSION_REGISTRY,
+    templates: PERMISSION_TEMPLATES,
+  });
+});
+
+app.get('/api/auth/permissions-registry', requireAdminAuth, (_req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    registry: PERMISSION_REGISTRY,
+    templates: PERMISSION_TEMPLATES,
+  });
+});
+
+// ─── Sub-User Self-Service Password Change (if permitted by Super Admin) ────
+app.post('/api/auth/change-password', requireAdminAuth, (req: Request, res: Response) => {
+  const user = req.authUser!;
+  if (user.isSuperAdmin) {
+    return res.status(400).json({
+      success: false,
+      message: 'Super Admin password and PIN must be changed together in Security settings.',
+    });
+  }
+  if (!user.canChangeOwnPassword) {
+    return res.status(403).json({
+      success: false,
+      message: 'Password changes are restricted. Ask the Super Admin to reset your password.',
+    });
+  }
+
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ success: false, message: 'Current and new password are required.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ success: false, message: 'New password must be at least 8 characters long.' });
+  }
+  if (!userRepo.verifyPassword(user.userId, currentPassword)) {
+    return res.status(401).json({ success: false, message: 'Current password is incorrect.' });
+  }
+
+  userRepo.updatePassword(user.userId, newPassword);
+  const currentToken = extractBearerToken(req);
+  invalidateOtherAdminSessions(currentToken, user.userId);
+  disconnectUserSockets(user.userId);
+
+  return res.json({ success: true, message: 'Password updated successfully.' });
+});
+
+// ─── Logout ─────────────────────────────────────────────────────────────────
 app.post('/api/auth/logout', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-admin-token'] as string);
+  const token = extractBearerToken(req);
   if (token) {
-    adminSessions.delete(token);
-    try {
-      sqlite.prepare('DELETE FROM admin_sessions WHERE token = ?').run(token);
-    } catch {}
+    deleteSession(token);
   }
   return res.json({ success: true });
 });
@@ -340,6 +366,9 @@ app.post('/api/screens/pair-session', pairingRateLimiter, (req: Request, res: Re
   }
 });
 
+// ─── TV Device Command ACKs (PUBLIC TV endpoints — separated before admin auth) ─
+app.use('/api/screens', screenDeviceAckRouter);
+
 // ─── Admin Management Routes (require admin session token) ───────────────────
 app.use('/api/screens', requireAdminAuth, screensRouter);
 app.use('/api/departments', requireAdminAuth, departmentsRouter);
@@ -350,10 +379,11 @@ app.use('/api/playlists', requireAdminAuth, playlistsRouter);
 app.use('/api/audit-logs', requireAdminAuth, auditRouter);
 app.use('/api/emergency', requireAdminAuth, emergencyRouter);
 app.use('/api/settings', requireAdminAuth, settingsRouter);
+app.use('/api/users', requireAdminAuth, usersRouter);
 
 // Test-only injectable clock route (NEVER mounted in production or when ENABLE_TEST_CLOCK !== 'true')
 if (isTestClockAllowed()) {
-  app.post('/api/test/clock', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/test/clock', requireAdminAuth, requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const iso = req.body?.iso !== undefined ? (req.body.iso ? String(req.body.iso) : null) : null;
       const now = setTestClockIso(iso);
@@ -384,7 +414,13 @@ app.get('/api/health', (req, res) => {
 
 // Real-time WebSocket connection handling with Command Lifecycle Integration
 io.on('connection', (socket) => {
-  Logger.info(`[Socket.IO] Client connected: ${socket.id}`);
+  const handshakeToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
+  const initialPrincipal = handshakeToken ? resolvePrincipalForToken(handshakeToken) : null;
+  if (initialPrincipal) {
+    socket.data.adminToken = handshakeToken;
+    socket.data.authUserId = initialPrincipal.userId;
+  }
+  Logger.info(`[Socket.IO] Client connected: ${socket.id}${initialPrincipal ? ` (Admin: ${initialPrincipal.email})` : ''}`);
 
   // TV client registers itself
   socket.on('screen:register', ({ screenId, deviceToken, appVersion, configVersion }) => {
@@ -412,8 +448,16 @@ io.on('connection', (socket) => {
         appliedConfigVersion: configVersion !== undefined ? Number(configVersion) : undefined,
       });
 
-      io.emit('screen:status_change', { screenId, status: 'online', healthStatus: 'ONLINE' });
-      io.emit('screens:changed');
+      emitAdminEvent(
+        'screen:status_change',
+        { screenId, status: 'online', healthStatus: 'ONLINE' },
+        (p) => canAccessScreenSocketTelemetry(p, screen, screenId)
+      );
+      emitAdminEvent(
+        'screens:changed',
+        undefined,
+        (p) => canAccessScreenSocketTelemetry(p, screen, screenId)
+      );
     }
   });
 
@@ -457,16 +501,20 @@ io.on('connection', (socket) => {
           deviceMetadata: mergedMetadata,
         });
 
-        io.emit('screen:heartbeat_received', {
-          screenId,
-          status: 'online',
-          healthStatus,
-          appliedConfigVersion,
-          targetConfigVersion: screen.targetConfigVersion,
-          currentContent,
-          doctorStatus,
-          isForeground: isForeground !== undefined ? isForeground : true,
-        });
+        emitAdminEvent(
+          'screen:heartbeat_received',
+          {
+            screenId,
+            status: 'online',
+            healthStatus,
+            appliedConfigVersion,
+            targetConfigVersion: screen.targetConfigVersion,
+            currentContent,
+            doctorStatus,
+            isForeground: isForeground !== undefined ? isForeground : true,
+          },
+          (p) => canAccessScreenSocketTelemetry(p, screen, screenId)
+        );
       } else {
         Logger.warn(`[Socket.IO] Orphan TV sent heartbeat: ${screenId}. Forcing unpair.`);
         socket.emit('screen:unpaired', { screenId });
@@ -478,15 +526,21 @@ io.on('connection', (socket) => {
   socket.on('screen:snapshot', ({ screenId, image }) => {
     if (screenId && image) {
       const now = new Date().toISOString();
-      screenRepo.update(screenId, {
+      const updated = screenRepo.update(screenId, {
         latestSnapshot: image,
         latestSnapshotTime: now,
       });
-      io.emit('screen:snapshot_updated', {
-        screenId,
-        latestSnapshot: image,
-        latestSnapshotTime: now,
-      });
+      if (updated) {
+        emitAdminEvent(
+          'screen:snapshot_updated',
+          {
+            screenId,
+            latestSnapshot: image,
+            latestSnapshotTime: now,
+          },
+          (p) => canAccessScreenSocketTelemetry(p, updated, screenId)
+        );
+      }
     }
   });
 
@@ -521,12 +575,21 @@ io.on('connection', (socket) => {
     Logger.info(`[Socket.IO] Client disconnected: ${socket.id}`);
     const screenId = socket.data.screenId;
     if (screenId) {
+      const scr = screenRepo.getById(screenId);
       screenRepo.update(screenId, {
         connectionStatus: 'offline',
         healthStatus: 'OFFLINE',
       });
-      io.emit('screen:status_change', { screenId, status: 'offline', healthStatus: 'OFFLINE' });
-      io.emit('screens:changed');
+      emitAdminEvent(
+        'screen:status_change',
+        { screenId, status: 'offline', healthStatus: 'OFFLINE' },
+        (p) => canAccessScreenSocketTelemetry(p, scr || null, screenId)
+      );
+      emitAdminEvent(
+        'screens:changed',
+        undefined,
+        (p) => canAccessScreenSocketTelemetry(p, scr || null, screenId)
+      );
     }
   });
 });
@@ -541,14 +604,16 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 });
 
 // Periodic offline watchdog (every 15 seconds)
-setInterval(() => {
+const watchdogTimer = setInterval(() => {
   healthMonitor.runWatchdog();
 }, 15000);
+watchdogTimer.unref();
 
 // Periodic command timeout reaper (every 10 seconds)
-setInterval(() => {
+const reaperTimer = setInterval(() => {
   commandService.reapTimeouts();
 }, 10000);
+reaperTimer.unref();
 
 // Safe Process Exception Handlers
 process.on('uncaughtException', (err) => {
@@ -559,14 +624,17 @@ process.on('unhandledRejection', (reason: any) => {
   Logger.error(`[UNHANDLED PROMISE REJECTION] ${reason?.message || reason}`);
 });
 
-server.listen(PORT, HOST, () => {
-  Logger.info(`=======================================================`);
-  Logger.info(` JJM Hospital Queue & Signage Controller (Production V2) `);
-  Logger.info(` Port: http://${HOST}:${PORT}                       `);
-  Logger.info(` Health: http://${HOST}:${PORT}/api/health           `);
-  Logger.info(` Database: SQLite WAL Transactional Storage Ready      `);
-  Logger.info(` Environment: ${process.env.NODE_ENV || 'production'} `);
-  Logger.info(`=======================================================`);
-});
+if (process.env.DISABLE_SERVER_LISTEN !== 'true') {
+  server.listen(PORT, HOST, () => {
+    Logger.info(`=======================================================`);
+    Logger.info(` JJM Hospital Queue & Signage Controller (Production V2) `);
+    Logger.info(` Port: http://${HOST}:${PORT}                       `);
+    Logger.info(` Health: http://${HOST}:${PORT}/api/health           `);
+    Logger.info(` Database: SQLite WAL Transactional Storage Ready      `);
+    Logger.info(` Environment: ${process.env.NODE_ENV || 'production'} `);
+    Logger.info(`=======================================================`);
+  });
+}
 
+export { app, server };
 export default server;

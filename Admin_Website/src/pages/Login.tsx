@@ -1,16 +1,20 @@
 import React, { useState, useRef } from 'react';
-import { ShieldCheck, Lock, Mail, KeyRound, ArrowRight, Activity, AlertCircle } from 'lucide-react';
-import { api, setAdminToken } from '../services/api';
+import { ShieldCheck, Lock, Mail, KeyRound, ArrowRight, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { api, setAdminToken, setStoredAuthUser } from '../services/api';
+import { AuthUser } from '../types';
+import { normalizePermissions } from '../utils/permissions';
 
 interface LoginProps {
-  onLoginSuccess: () => void;
+  onLoginSuccess: (user?: AuthUser) => void;
 }
 
 export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const [step, setStep] = useState<'credentials' | 'pin'>('credentials');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [pin, setPin] = useState(['', '', '', '', '', '']);
+  const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -23,18 +27,60 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
     useRef<HTMLInputElement>(null),
   ];
 
-  const handleCredentialsSubmit = (e: React.FormEvent) => {
+  const completeSessionLogin = (data: any) => {
+    setAdminToken(data.token);
+    const rawUser = data.user as AuthUser | undefined;
+    if (rawUser) {
+      const normalizedUser: AuthUser = {
+        ...rawUser,
+        permissions: normalizePermissions(rawUser.permissions),
+      };
+      setStoredAuthUser(normalizedUser);
+      onLoginSuccess(normalizedUser);
+    } else {
+      localStorage.setItem('jjm_auth_user', data.email || email.trim());
+      onLoginSuccess();
+    }
+  };
+
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    // Move to PIN step — final auth done server-side in verifyPin
     const trimmedEmail = email.trim();
     const trimmedPassword = password.trim();
     if (!trimmedEmail || !trimmedPassword) {
       setError('Please enter your email and password.');
       return;
     }
-    setStep('pin');
-    setTimeout(() => { pinRefs[0].current?.focus(); }, 100);
+
+    setLoading(true);
+    try {
+      const res = await api.post('/auth/login', {
+        email: trimmedEmail,
+        password: trimmedPassword,
+      });
+
+      if (res.data?.requiresPin) {
+        setStep('pin');
+        setTimeout(() => {
+          pinRefs[0].current?.focus();
+        }, 100);
+        return;
+      }
+
+      if (res.data?.success && res.data?.token) {
+        completeSessionLogin(res.data);
+      } else {
+        setError(res.data?.message || 'Authentication failed. Please try again.');
+      }
+    } catch (err: any) {
+      const msg = !err.response
+        ? 'Unable to reach the authentication server. Please check your connection and try again.'
+        : err.response?.data?.message || 'Invalid credentials. Access denied.';
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handlePinChange = (index: number, value: string) => {
@@ -61,16 +107,13 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
     setError(null);
     setLoading(true);
     try {
-      // Server-side authentication — credentials are NOT stored in client bundle
       const res = await api.post('/auth/login', {
         email: email.trim(),
         password: password.trim(),
         pin: fullPin,
       });
       if (res.data?.success && res.data?.token) {
-        setAdminToken(res.data.token);
-        localStorage.setItem('jjm_auth_user', res.data.email || email.trim());
-        onLoginSuccess();
+        completeSessionLogin(res.data);
       } else {
         setError(res.data?.message || 'Authentication failed. Please try again.');
         setPin(['', '', '', '', '', '']);
@@ -156,11 +199,11 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
           </div>
         )}
 
-        {/* Step 1: Administrator Credentials */}
+        {/* Step 1: Email & Password (Super Admin proceeds to PIN; Sub-Users sign in directly) */}
         {step === 'credentials' ? (
           <form onSubmit={handleCredentialsSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Administrator Email</label>
+              <label className="form-label">Email Address</label>
               <div style={{ position: 'relative' }}>
                 <input
                   type="email"
@@ -168,7 +211,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                   style={{ paddingLeft: '36px' }}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@hospital.com"
+                  placeholder="user@hospital.com"
                   required
                   autoFocus
                   autoComplete="email"
@@ -181,9 +224,9 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
               <label className="form-label">Password</label>
               <div style={{ position: 'relative' }}>
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   className="form-input"
-                  style={{ paddingLeft: '36px' }}
+                  style={{ paddingLeft: '36px', paddingRight: '38px' }}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -191,6 +234,29 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                   autoComplete="current-password"
                 />
                 <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '12px' }} />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  style={{
+                    position: 'absolute',
+                    right: '10px',
+                    top: '9px',
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: 'var(--text-secondary)',
+                    padding: '2px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </div>
 
@@ -200,7 +266,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
               disabled={loading}
               style={{ width: '100%', marginTop: '8px' }}
             >
-              <span>Continue to PIN Verification</span>
+              <span>{loading ? 'Signing In...' : 'Sign In'}</span>
               <ArrowRight size={16} />
             </button>
           </form>
@@ -231,14 +297,16 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
               {pin.map((digit, index) => (
                 <input
                   key={index}
                   ref={pinRefs[index]}
-                  type="text"
+                  type={showPin ? 'text' : 'password'}
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={1}
+                  aria-label={`Security PIN digit ${index + 1}`}
                   value={digit}
                   onChange={(e) => handlePinChange(index, e.target.value)}
                   onKeyDown={(e) => handlePinKeyDown(index, e)}
@@ -257,6 +325,29 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                   autoFocus={index === 0}
                 />
               ))}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setShowPin((prev) => !prev)}
+                aria-label={showPin ? 'Hide security PIN' : 'Show security PIN'}
+                aria-pressed={showPin}
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border)',
+                  backgroundColor: '#FFFFFF',
+                  cursor: 'pointer',
+                  color: 'var(--text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {showPin ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
             </div>
 
             <button
