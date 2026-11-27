@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react';
 import { api, getBackendBaseUrl } from '../services/api';
 import { io } from 'socket.io-client';
-import { AlertTriangle, Activity, Wifi, WifiOff, Clock } from 'lucide-react';
-import { evaluateDoctorSchedule, getKolkataTimeParts } from '../utils/visitingHours';
+import { AlertTriangle, Activity, Wifi, WifiOff, Clock, CalendarOff } from 'lucide-react';
+import { buildEffectivePlaylist, evaluateDoctorSchedule, getKolkataTimeParts } from '../utils/visitingHours';
+import { getDoctorNoticeTheme } from '../utils/doctorThemes';
 import { DoctorScheduleStatus } from '../types';
 
 interface PublicDisplayViewProps {
@@ -18,8 +19,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeEmergency, setActiveEmergency] = useState<any>(null);
-  const [currentMode, setCurrentMode] = useState<'queue' | 'ad'>('queue');
-  const [currentAdIndex, setCurrentAdIndex] = useState(0);
+  const [currentIndex, setCurrentIndex] = useState(0);
   const [isConnected, setIsConnected] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [queueReloadKey, setQueueReloadKey] = useState(0);
@@ -29,6 +29,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
   const cycleTimerRef = useRef<any>(null);
   const overlayOuterRef = useRef<HTMLDivElement>(null);
   const overlayCardRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const emergencyAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastSoundEmergencyIdRef = useRef<string | null>(null);
 
@@ -77,7 +78,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
         setError(res.data.message || 'Screen configuration not found');
       }
     } catch (err: any) {
-      if (!configRef.current && !err?.response) {
+      if (!configRef.current && (!err?.response || err.response.status >= 500)) {
         try {
           const cachedRaw = localStorage.getItem(getCachedConfigKey(screenId));
           if (cachedRaw) {
@@ -246,7 +247,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
       localStorage.setItem(LAST_NIGHTLY_RESTART_KEY, kolkataParts.dateStr);
     } catch {}
 
-    setCurrentAdIndex(0);
+    setCurrentIndex(0);
     setQueueReloadKey((prev) => prev + 1);
     fetchConfig();
   }, [config, currentIstHHmm, kolkataParts.dateStr, fetchConfig]);
@@ -276,6 +277,23 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
 
   const doctorStatus: DoctorScheduleStatus = doctorEval?.status || 'AVAILABLE';
   const isDoctorUnavailable = doctorStatus === 'ON_LEAVE' || doctorStatus === 'OFF_HOURS';
+  const isPaused = Boolean(config?.settings?.isPaused);
+  const isPowerOff = config?.settings?.powerState === 'off';
+
+  const rawPlaylistItems = useMemo<any[]>(() => {
+    if (!config) return [];
+    return Array.isArray(config.playlist) ? config.playlist : config.playlist?.items || [];
+  }, [config]);
+
+  const effectivePlaylist = useMemo(
+    () => buildEffectivePlaylist(rawPlaylistItems, doctorStatus, isPaused, 20),
+    [rawPlaylistItems, doctorStatus, isPaused]
+  );
+
+  // Reset playback index cleanly when config, availability status, or pause changes
+  useEffect(() => {
+    setCurrentIndex(0);
+  }, [config, doctorStatus, isPaused]);
 
   // Reload queue once when doctor transitions from unavailable -> available
   useEffect(() => {
@@ -285,11 +303,39 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     prevDoctorUnavailableRef.current = isDoctorUnavailable;
   }, [isDoctorUnavailable]);
 
+  const safeIndex = effectivePlaylist.length > 0 ? currentIndex % effectivePlaylist.length : 0;
+  const currentItem = effectivePlaylist.length > 0 ? effectivePlaylist[safeIndex] : null;
+  const isAdSlot = Boolean(
+    !activeEmergency &&
+      !isPowerOff &&
+      currentItem &&
+      currentItem.type !== 'queue' &&
+      currentItem.type !== 'notice'
+  );
+  const isQueueSlot = Boolean(
+    !activeEmergency && !isPowerOff && !isDoctorUnavailable && currentItem?.type === 'queue'
+  );
+  const showDoctorOverlay = Boolean(
+    !activeEmergency && !isPowerOff && isDoctorUnavailable && doctorEval && currentItem?.type === 'notice'
+  );
+
+  // Pause & mute video element whenever leaving video slide (e.g., notice template, emergency, power off)
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (!isAdSlot || currentItem?.type !== 'video') {
+      try {
+        vid.muted = true;
+        vid.pause();
+      } catch {}
+    }
+  }, [isAdSlot, currentItem?.type]);
+
   // Keep refs updated for heartbeats
   doctorStatusRef.current = doctorStatus;
   if (activeEmergency) {
     currentContentRef.current = 'emergency';
-  } else if (currentMode === 'ad') {
+  } else if (isAdSlot) {
     currentContentRef.current = 'ad';
   } else if (doctorStatus === 'ON_LEAVE') {
     currentContentRef.current = 'on_leave';
@@ -299,58 +345,31 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     currentContentRef.current = 'queue';
   }
 
-  // Playlist / Rotation Engine (ads keep their normal rotation; only queue slots show doctor notice when unavailable)
+  // Playlist / Rotation Engine driven by effectivePlaylist (never skips notice in fullscreen-only or mixed campaigns)
   useEffect(() => {
-    if (!config || activeEmergency) return;
-
-    const playlistItems: any[] = Array.isArray(config.playlist)
-      ? config.playlist
-      : config.playlist?.items || [];
-    const ads = playlistItems.filter((it: any) => it.type === 'image' || it.type === 'video');
-    const hasQueue = playlistItems.some((it: any) => it.type === 'queue');
-
-    if (config.settings?.isPaused || ads.length === 0) {
-      setCurrentMode('queue');
+    if (cycleTimerRef.current) {
+      clearTimeout(cycleTimerRef.current);
+      cycleTimerRef.current = null;
+    }
+    if (!config || activeEmergency || isPowerOff || effectivePlaylist.length <= 1) {
       return;
     }
 
-    if (!hasQueue) {
-      setCurrentMode('ad');
-      if (ads.length > 1) {
-        const currentAd = ads[currentAdIndex % ads.length];
-        const adDuration = (currentAd?.duration || currentAd?.durationSeconds || config.settings?.defaultAdDuration || 15) * 1000;
-        cycleTimerRef.current = setTimeout(() => {
-          setCurrentAdIndex((prev) => (prev + 1) % ads.length);
-        }, adDuration);
-      }
-      return () => {
-        if (cycleTimerRef.current) clearTimeout(cycleTimerRef.current);
-      };
-    }
+    const activeIdx = currentIndex % effectivePlaylist.length;
+    const activeItem = effectivePlaylist[activeIdx];
+    const durationSec = activeItem && activeItem.duration > 0 ? activeItem.duration : 20;
 
-    if (currentMode === 'queue') {
-      const queueItem = playlistItems.find((it: any) => it.type === 'queue');
-      const queueDuration = (queueItem?.duration || config.settings?.queueDurationSeconds || 20) * 1000;
-      cycleTimerRef.current = setTimeout(() => {
-        setCurrentMode('ad');
-      }, queueDuration);
-    } else {
-      const currentAd = ads[currentAdIndex % ads.length];
-      const adDuration = (currentAd?.duration || currentAd?.durationSeconds || config.settings?.defaultAdDuration || 15) * 1000;
-      cycleTimerRef.current = setTimeout(() => {
-        setCurrentAdIndex((prev) => (prev + 1) % ads.length);
-        setCurrentMode('queue');
-      }, adDuration);
-    }
+    cycleTimerRef.current = setTimeout(() => {
+      setCurrentIndex((prev) => (prev + 1) % effectivePlaylist.length);
+    }, durationSec * 1000);
 
     return () => {
-      if (cycleTimerRef.current) clearTimeout(cycleTimerRef.current);
+      if (cycleTimerRef.current) {
+        clearTimeout(cycleTimerRef.current);
+        cycleTimerRef.current = null;
+      }
     };
-  }, [config, currentMode, currentAdIndex, activeEmergency]);
-
-  const showDoctorOverlay = Boolean(
-    !activeEmergency && currentMode === 'queue' && isDoctorUnavailable && doctorEval
-  );
+  }, [config, activeEmergency, isPowerOff, effectivePlaylist, currentIndex]);
 
   useLayoutEffect(() => {
     if (!showDoctorOverlay) {
@@ -373,7 +392,15 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     updateScale();
     window.addEventListener('resize', updateScale);
     return () => window.removeEventListener('resize', updateScale);
-  }, [showDoctorOverlay, doctorEval?.title, doctorEval?.message, doctorEval?.timing, doctorEval?.showTiming]);
+  }, [
+    showDoctorOverlay,
+    doctorEval?.status,
+    doctorEval?.title,
+    doctorEval?.message,
+    doctorEval?.timing,
+    doctorEval?.showTiming,
+    doctorEval?.next,
+  ]);
 
   const hospitalName = config?.settings?.hospitalName || 'JJM Hospital';
   const hospitalBranch = config?.settings?.hospitalBranch || 'Kashipur, Uttarakhand';
@@ -442,19 +469,12 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     );
   }
 
-  const playlistItems: any[] = Array.isArray(config.playlist)
-    ? config.playlist
-    : config.playlist?.items || [];
-  const ads = playlistItems.filter((it: any) => it.type === 'image' || it.type === 'video');
-  const currentAd = ads.length > 0 ? ads[currentAdIndex % ads.length] : null;
-
-  const rawMediaUrl = currentAd?.mediaUrl || currentAd?.url || '';
+  const rawMediaUrl = currentItem?.mediaUrl || (currentItem as any)?.url || '';
   const resolvedMediaUrl = rawMediaUrl.startsWith('/')
     ? `${getBackendBaseUrl()}${rawMediaUrl}`
     : rawMediaUrl;
 
   const kolkataClock = kolkataParts.timeLabel;
-  const isPowerOff = config.settings?.powerState === 'off';
 
   return (
     <div
@@ -469,21 +489,23 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
         fontFamily: "'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif",
       }}
     >
-      {/* LAYER 1: Doctor OPD Live Queue (replaced by doctor status overlay when unavailable) */}
-      <iframe
-        key={`queue-${config.queueUrl}-${queueReloadKey}`}
-        src={config.queueUrl}
-        title={`${hospitalName} Queue`}
-        style={{
-          width: '100%',
-          height: '100%',
-          border: 'none',
-          display: currentMode === 'queue' && !activeEmergency && !isDoctorUnavailable ? 'block' : 'none',
-        }}
-      />
+      {/* LAYER 1: Doctor OPD Live Queue (never mounted/loaded while doctor is unavailable) */}
+      {!isDoctorUnavailable && !isPowerOff && (
+        <iframe
+          key={`queue-${config.queueUrl}-${queueReloadKey}`}
+          src={config.queueUrl}
+          title={`${hospitalName} Queue`}
+          style={{
+            width: '100%',
+            height: '100%',
+            border: 'none',
+            display: isQueueSlot ? 'block' : 'none',
+          }}
+        />
+      )}
 
       {/* LAYER 2: Advertisement / Campaign Overlay (keeps normal rotation) */}
-      {currentMode === 'ad' && currentAd && resolvedMediaUrl && !activeEmergency && (
+      {isAdSlot && currentItem && resolvedMediaUrl && (
         <div
           style={{
             width: '100%',
@@ -494,12 +516,13 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
             backgroundColor: '#000000',
           }}
         >
-          {currentAd.type === 'video' ? (
+          {currentItem.type === 'video' ? (
             <video
+              ref={videoRef}
               key={resolvedMediaUrl}
               src={resolvedMediaUrl}
               autoPlay
-              muted={currentAd.muted !== false}
+              muted={currentItem.muted !== false}
               loop
               playsInline
               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
@@ -508,7 +531,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
             <img
               key={resolvedMediaUrl}
               src={resolvedMediaUrl}
-              alt={currentAd.title || 'Hospital Advertisement'}
+              alt={currentItem.title || 'Hospital Advertisement'}
               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
             />
           )}
@@ -516,20 +539,23 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
       )}
 
       {/* LAYER 2.5: Branded Doctor On-Leave / Off-Hours Overlay (replaces ONLY the queue slot) */}
-      {showDoctorOverlay && doctorEval && (
+      {showDoctorOverlay && doctorEval && (() => {
+        const theme = getDoctorNoticeTheme(doctorEval.status);
+        const StatusIcon = theme.iconKind === 'leave' ? CalendarOff : Clock;
+        return (
         <div
           ref={overlayOuterRef}
           style={{
             position: 'absolute',
             inset: 0,
             zIndex: 5000,
-            background: 'linear-gradient(135deg, #1E102E 0%, #4A2368 55%, #6B3A8A 100%)',
+            background: theme.backgroundGradient,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             padding: '20px',
             boxSizing: 'border-box',
-            color: '#FFFFFF',
+            color: theme.titleColor,
             textAlign: 'center',
             overflow: 'hidden',
           }}
@@ -539,12 +565,12 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
             style={{
               maxWidth: '920px',
               width: '100%',
-              backgroundColor: 'rgba(15, 8, 26, 0.48)',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
+              backgroundColor: theme.cardBackground,
+              border: `1.5px solid ${theme.cardBorder}`,
               borderRadius: '24px',
               padding: 'clamp(20px, 3.5vw, 44px) clamp(20px, 4vw, 48px)',
-              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.4)',
-              backdropFilter: 'blur(12px)',
+              boxShadow: theme.cardShadow,
+              backdropFilter: theme.cardBackdropBlur ? 'blur(12px)' : undefined,
               transform: `scale(${overlayScale})`,
               transformOrigin: 'center center',
               boxSizing: 'border-box',
@@ -556,14 +582,14 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                 fontWeight: 700,
                 letterSpacing: '0.08em',
                 textTransform: 'uppercase',
-                color: '#D8B4FE',
+                color: theme.hospitalColor,
                 marginBottom: '6px',
               }}
             >
               {hospitalName}
             </div>
             {(hospitalBranch || supportPhone) && (
-              <div style={{ fontSize: 'clamp(11px, 1.2vw, 14px)', color: '#C4B5FD', marginBottom: '12px' }}>
+              <div style={{ fontSize: 'clamp(11px, 1.2vw, 14px)', color: theme.subBrandColor, fontWeight: 600, marginBottom: '12px' }}>
                 {hospitalBranch}
                 {hospitalBranch && supportPhone ? ' • ' : ''}
                 {supportPhone ? `Helpline: ${supportPhone}` : ''}
@@ -577,9 +603,9 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                 gap: '10px',
                 padding: '8px 18px',
                 borderRadius: '999px',
-                backgroundColor: 'rgba(192, 132, 252, 0.18)',
-                border: '1px solid rgba(192, 132, 252, 0.38)',
-                color: '#E9D5FF',
+                backgroundColor: theme.pillBackground,
+                border: `1px solid ${theme.pillBorder}`,
+                color: theme.pillText,
                 fontSize: 'clamp(14px, 1.6vw, 18px)',
                 fontWeight: 700,
                 marginBottom: '18px',
@@ -587,7 +613,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                 justifyContent: 'center',
               }}
             >
-              <Clock size={18} />
+              <StatusIcon size={18} color={theme.iconColor} />
               <span>{config.departmentName}</span>
               {doctorSettings?.name && (
                 <>
@@ -602,7 +628,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                 fontSize: 'clamp(26px, 3.6vw, 44px)',
                 fontWeight: 800,
                 margin: 0,
-                color: '#FFFFFF',
+                color: theme.titleColor,
                 lineHeight: 1.2,
                 overflowWrap: 'anywhere',
               }}
@@ -614,7 +640,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
               style={{
                 fontSize: 'clamp(17px, 2.2vw, 26px)',
                 fontWeight: 500,
-                color: '#F3E8FF',
+                color: theme.messageColor,
                 marginTop: '18px',
                 marginBottom: 0,
                 lineHeight: 1.5,
@@ -632,8 +658,8 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                     marginTop: '22px',
                     padding: '14px 22px',
                     borderRadius: '14px',
-                    backgroundColor: 'rgba(255, 255, 255, 0.1)',
-                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    backgroundColor: theme.timingBoxBackground,
+                    border: `1px solid ${theme.timingBoxBorder}`,
                     display: 'inline-block',
                     maxWidth: '100%',
                   }}
@@ -643,7 +669,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                       fontSize: '12px',
                       textTransform: 'uppercase',
                       letterSpacing: '0.08em',
-                      color: '#D8B4FE',
+                      color: theme.timingLabelColor,
                       fontWeight: 700,
                       marginBottom: '4px',
                     }}
@@ -654,7 +680,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
                     style={{
                       fontSize: 'clamp(15px, 1.8vw, 20px)',
                       fontWeight: 700,
-                      color: '#FFFFFF',
+                      color: theme.timingValueColor,
                       overflowWrap: 'anywhere',
                     }}
                   >
@@ -667,13 +693,13 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
               style={{
                 marginTop: '22px',
                 paddingTop: '16px',
-                borderTop: '1px solid rgba(255, 255, 255, 0.16)',
+                borderTop: `1px solid ${theme.footerBorder}`,
                 display: 'flex',
                 flexWrap: 'wrap',
                 justifyContent: 'center',
                 gap: '18px',
                 fontSize: 'clamp(13px, 1.4vw, 16px)',
-                color: '#D8B4FE',
+                color: theme.footerTextColor,
                 fontWeight: 600,
               }}
             >
@@ -687,7 +713,8 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* LAYER 3: Emergency Broadcast Override */}
       {activeEmergency && (

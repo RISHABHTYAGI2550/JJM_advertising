@@ -7,7 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "ts-node src/server.ts",
-    "test": "node -r ts-node/register --test src/tests/visitingHours.test.ts"
+    "test": "node -r ts-node/register --test src/tests/visitingHours.test.ts src/tests/floors.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

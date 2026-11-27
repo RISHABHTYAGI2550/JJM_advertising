@@ -16,6 +16,7 @@ import { pairingService } from './services/pairingService';
 
 import screensRouter from './routes/screens.routes';
 import departmentsRouter from './routes/departments.routes';
+import floorsRouter from './routes/floors.routes';
 import mediaRouter from './routes/media.routes';
 import campaignsRouter from './routes/campaigns.routes';
 import playlistsRouter from './routes/playlists.routes';
@@ -342,6 +343,7 @@ app.post('/api/screens/pair-session', pairingRateLimiter, (req: Request, res: Re
 // ─── Admin Management Routes (require admin session token) ───────────────────
 app.use('/api/screens', requireAdminAuth, screensRouter);
 app.use('/api/departments', requireAdminAuth, departmentsRouter);
+app.use('/api/floors', requireAdminAuth, floorsRouter);
 app.use('/api/media', requireAdminAuth, mediaRouter);
 app.use('/api/campaigns', requireAdminAuth, campaignsRouter);
 app.use('/api/playlists', requireAdminAuth, playlistsRouter);

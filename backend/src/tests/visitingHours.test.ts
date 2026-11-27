@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildEffectivePlaylist,
   evaluateDoctorSchedule,
   getDepartmentLeaveState,
+  resolvePlaylistIndexOnReset,
   validateDepartmentLeave,
   validateDepartmentSchedule,
 } from '../services/visitingHours';
@@ -294,4 +296,149 @@ test('leave validation rejects missing dates, till before from, till in the past
     validateDepartmentLeave({ leaveEnabled: true, leaveFrom: '2026-11-26', leaveTill: '2026-11-28', leaveMessage: 'Leave notice' }, now).valid,
     true
   );
+});
+
+// ─── Next Visit Skips Leave & Effective Playlist Tests ─────────────────────────
+test('next visit skips dates covered by active or scheduled leave', () => {
+  const scheduledLeaveDept = {
+    ...baseDept,
+    leaveEnabled: true,
+    leaveFrom: '2026-11-28', // Saturday
+    leaveTill: '2026-11-30', // Monday
+  };
+
+  // Friday 2026-11-27 21:00 IST (scheduled leave starts tomorrow Saturday; Sunday excluded; Monday on leave -> Tuesday 9:00 AM)
+  const fridayNight = ist('2026-11-27T21:00:00');
+  const fridayRes = evaluateDoctorSchedule(scheduledLeaveDept, fridayNight);
+  assert.equal(fridayRes.status, 'OFF_HOURS');
+  assert.equal(fridayRes.next, 'Tuesday, 9:00 AM');
+
+  // Inside active leave even before evening slot on Monday -> skips today's 5 PM slot, points to Tomorrow (Tuesday)
+  const mondayAfternoon = ist('2026-11-30T14:00:00');
+  const mondayRes = evaluateDoctorSchedule(scheduledLeaveDept, mondayAfternoon);
+  assert.equal(mondayRes.status, 'ON_LEAVE');
+  assert.equal(mondayRes.next, 'Tomorrow, 9:00 AM');
+
+  // Multi-week leave skips all leave dates beyond 7 days and formats exact date
+  const longLeaveDept = {
+    ...baseDept,
+    leaveEnabled: true,
+    leaveFrom: '2026-11-26',
+    leaveTill: '2026-12-07',
+  };
+  const longRes = evaluateDoctorSchedule(longLeaveDept, ist('2026-11-26T10:00:00'));
+  assert.equal(longRes.status, 'ON_LEAVE');
+  assert.equal(longRes.next, 'Tue, 08 Dec, 9:00 AM');
+});
+
+test('effective playlist: alternating campaign replaces queue with notice preserving duration', () => {
+  const alternating = [
+    { id: 'ad-1', type: 'image' as const, mediaUrl: '/uploads/a.png', title: 'Ad A', duration: 15, order: 1 },
+    { id: 'q-1', type: 'queue' as const, title: 'Queue', duration: 12, order: 2 },
+  ];
+  const offHours = buildEffectivePlaylist(alternating, 'OFF_HOURS');
+  assert.deepEqual(offHours.map((i) => [i.type, i.duration]), [
+    ['image', 15],
+    ['notice', 12],
+  ]);
+
+  const available = buildEffectivePlaylist(alternating, 'AVAILABLE');
+  assert.deepEqual(available.map((i) => [i.type, i.duration]), [
+    ['image', 15],
+    ['queue', 12],
+  ]);
+});
+
+test('effective playlist: fullscreen-only image adds 20s notice item when unavailable', () => {
+  const fullscreenImage = [
+    { id: 'ad-1', type: 'image' as const, mediaUrl: '/uploads/a.png', title: 'Full Img', duration: 18, order: 1 },
+  ];
+  const effective = buildEffectivePlaylist(fullscreenImage, 'ON_LEAVE');
+  assert.deepEqual(effective.map((i) => [i.type, i.duration]), [
+    ['image', 18],
+    ['notice', 20],
+  ]);
+});
+
+test('effective playlist: single fullscreen video adds 20s notice item so timer switches cleanly', () => {
+  const singleVideo = [
+    { id: 'vid-1', type: 'video' as const, mediaUrl: '/uploads/v.mp4', title: 'Full Vid', duration: 25, order: 1, muted: false },
+  ];
+  const whenAvailable = buildEffectivePlaylist(singleVideo, 'AVAILABLE');
+  assert.equal(whenAvailable.length, 1);
+
+  const whenUnavailable = buildEffectivePlaylist(singleVideo, 'OFF_HOURS');
+  assert.deepEqual(whenUnavailable.map((i) => [i.type, i.duration]), [
+    ['video', 25],
+    ['notice', 20],
+  ]);
+});
+
+test('effective playlist: multiple mixed campaigns insert missing notices with no adjacent notices across wrap', () => {
+  const mixed = [
+    { id: 'ad-1', type: 'image' as const, title: 'Campaign 1 Full', duration: 10, order: 1 },
+    { id: 'ad-2', type: 'video' as const, title: 'Campaign 2 Alt', duration: 15, order: 2 },
+    { id: 'q-2', type: 'queue' as const, title: 'Queue 2', duration: 14, order: 3 },
+    { id: 'ad-3', type: 'image' as const, title: 'Campaign 3 Full', duration: 12, order: 4 },
+  ];
+  const effective = buildEffectivePlaylist(mixed, 'OFF_HOURS');
+  assert.deepEqual(effective.map((i) => [i.type, i.duration]), [
+    ['image', 10],
+    ['notice', 20],
+    ['video', 15],
+    ['notice', 14],
+    ['image', 12],
+    ['notice', 20],
+  ]);
+
+  // Leading and trailing queues never produce consecutive notices across the loop boundary
+  const wrapped = [
+    { id: 'q-0', type: 'queue' as const, title: 'Queue Start', duration: 16, order: 1 },
+    { id: 'ad-1', type: 'image' as const, title: 'Ad', duration: 10, order: 2 },
+    { id: 'q-2', type: 'queue' as const, title: 'Queue End', duration: 18, order: 3 },
+  ];
+  const wrappedEff = buildEffectivePlaylist(wrapped, 'ON_LEAVE');
+  assert.deepEqual(wrappedEff.map((i) => [i.type, i.duration]), [
+    ['notice', 16],
+    ['image', 10],
+  ]);
+});
+
+test('effective playlist: no ads and paused states produce single continuous notice item when unavailable', () => {
+  const queueOnly = [{ id: 'q-1', type: 'queue' as const, title: 'Queue', duration: 30, order: 1 }];
+  assert.deepEqual(
+    buildEffectivePlaylist(queueOnly, 'OFF_HOURS').map((i) => [i.type, i.duration]),
+    [['notice', 30]]
+  );
+  assert.deepEqual(
+    buildEffectivePlaylist([], 'ON_LEAVE').map((i) => [i.type, i.duration]),
+    [['notice', 20]]
+  );
+
+  const mixed = [
+    { id: 'ad-1', type: 'image' as const, title: 'Ad', duration: 15, order: 1 },
+    { id: 'q-1', type: 'queue' as const, title: 'Queue', duration: 12, order: 2 },
+  ];
+  assert.deepEqual(
+    buildEffectivePlaylist(mixed, 'OFF_HOURS', true).map((i) => [i.type, i.duration]),
+    [['notice', 20]]
+  );
+});
+
+test('effective playlist: status changing mid-playback rebuilds and clamps index safely', () => {
+  const mixed = [
+    { id: 'ad-1', type: 'image' as const, title: 'Ad 1', duration: 10, order: 1 },
+    { id: 'ad-2', type: 'video' as const, title: 'Ad 2', duration: 20, order: 2 },
+  ];
+
+  // Mid-playback at index 3 of 4-item unavailable playlist ([ad1, notice, ad2, notice])
+  const offHoursList = buildEffectivePlaylist(mixed, 'OFF_HOURS');
+  assert.equal(offHoursList.length, 4);
+  const currentIdxBeforeChange = 3;
+
+  // Status changes back to AVAILABLE (original 2-item playlist) -> index clamps safely to 0 without out-of-bounds
+  const availableList = buildEffectivePlaylist(mixed, 'AVAILABLE');
+  assert.equal(availableList.length, 2);
+  assert.equal(resolvePlaylistIndexOnReset(currentIdxBeforeChange, availableList.length), 0);
+  assert.deepEqual(availableList.map((i) => i.type), ['image', 'video']);
 });

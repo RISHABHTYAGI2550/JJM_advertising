@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jjm_tv/core/schedule/visiting_hours.dart';
+import 'package:jjm_tv/models/display_models.dart';
 
 DateTime _ist(String isoWithoutOffset) {
   return DateTime.parse('$isoWithoutOffset+05:30').toUtc();
@@ -177,5 +178,126 @@ void main() {
     final offsetMs = computeClockOffsetMs(serverUtcIso, deviceNowUtc: wrongDeviceUtc);
     final corrected = applyClockOffset(wrongDeviceUtc, offsetMs);
     expect(evaluateDoctorSchedule(baseDept, nowUtc: corrected).status, 'AVAILABLE');
+  });
+
+  test('next visit skips dates covered by active or scheduled leave', () {
+    final scheduledLeaveDept = {
+      ...baseDept,
+      'leaveEnabled': true,
+      'leaveFrom': '2026-11-28',
+      'leaveTill': '2026-11-30',
+    };
+
+    // Friday night before weekend + Monday leave -> skips Sat/Sun/Mon -> Tuesday, 9:00 AM
+    final fridayRes = evaluateDoctorSchedule(scheduledLeaveDept, nowUtc: _ist('2026-11-27T21:00:00'));
+    expect(fridayRes.status, 'OFF_HOURS');
+    expect(fridayRes.next, 'Tuesday, 9:00 AM');
+
+    // Inside active leave on Monday -> skips today's evening slot -> Tomorrow, 9:00 AM
+    final mondayRes = evaluateDoctorSchedule(scheduledLeaveDept, nowUtc: _ist('2026-11-30T14:00:00'));
+    expect(mondayRes.status, 'ON_LEAVE');
+    expect(mondayRes.next, 'Tomorrow, 9:00 AM');
+
+    // Multi-week leave skips all leave days beyond 7 days and formats date
+    final longLeaveDept = {
+      ...baseDept,
+      'leaveEnabled': true,
+      'leaveFrom': '2026-11-26',
+      'leaveTill': '2026-12-07',
+    };
+    final longRes = evaluateDoctorSchedule(longLeaveDept, nowUtc: _ist('2026-11-26T10:00:00'));
+    expect(longRes.status, 'ON_LEAVE');
+    expect(longRes.next, 'Tue, 08 Dec, 9:00 AM');
+  });
+
+  test('effective playlist: alternating campaign replaces queue with notice preserving duration', () {
+    final alternating = [
+      PlaylistItem(id: 'ad-1', type: 'image', mediaUrl: '/uploads/a.png', title: 'Ad A', duration: 15, order: 1),
+      PlaylistItem(id: 'q-1', type: 'queue', title: 'Queue', duration: 12, order: 2),
+    ];
+    final offHours = buildEffectivePlaylist(alternating, doctorStatus: 'OFF_HOURS');
+    expect(offHours.map((i) => '${i.type}:${i.duration}').toList(), ['image:15', 'notice:12']);
+
+    final available = buildEffectivePlaylist(alternating, doctorStatus: 'AVAILABLE');
+    expect(available.map((i) => '${i.type}:${i.duration}').toList(), ['image:15', 'queue:12']);
+  });
+
+  test('effective playlist: fullscreen-only image adds 20s notice item when unavailable', () {
+    final fullscreenImg = [
+      PlaylistItem(id: 'ad-1', type: 'image', mediaUrl: '/uploads/a.png', title: 'Full Img', duration: 18, order: 1),
+    ];
+    final effective = buildEffectivePlaylist(fullscreenImg, doctorStatus: 'ON_LEAVE');
+    expect(effective.map((i) => '${i.type}:${i.duration}').toList(), ['image:18', 'notice:20']);
+  });
+
+  test('effective playlist: single fullscreen video adds 20s notice item so timer switches cleanly', () {
+    final singleVideo = [
+      PlaylistItem(id: 'vid-1', type: 'video', mediaUrl: '/uploads/v.mp4', title: 'Full Vid', duration: 25, order: 1, muted: false),
+    ];
+    expect(buildEffectivePlaylist(singleVideo, doctorStatus: 'AVAILABLE').length, 1);
+
+    final whenUnavailable = buildEffectivePlaylist(singleVideo, doctorStatus: 'OFF_HOURS');
+    expect(whenUnavailable.map((i) => '${i.type}:${i.duration}').toList(), ['video:25', 'notice:20']);
+  });
+
+  test('effective playlist: multiple mixed campaigns insert missing notices with no adjacent notices across wrap', () {
+    final mixed = [
+      PlaylistItem(id: 'ad-1', type: 'image', title: 'Campaign 1 Full', duration: 10, order: 1),
+      PlaylistItem(id: 'ad-2', type: 'video', title: 'Campaign 2 Alt', duration: 15, order: 2),
+      PlaylistItem(id: 'q-2', type: 'queue', title: 'Queue 2', duration: 14, order: 3),
+      PlaylistItem(id: 'ad-3', type: 'image', title: 'Campaign 3 Full', duration: 12, order: 4),
+    ];
+    final effective = buildEffectivePlaylist(mixed, doctorStatus: 'OFF_HOURS');
+    expect(
+      effective.map((i) => '${i.type}:${i.duration}').toList(),
+      ['image:10', 'notice:20', 'video:15', 'notice:14', 'image:12', 'notice:20'],
+    );
+
+    final wrapped = [
+      PlaylistItem(id: 'q-0', type: 'queue', title: 'Queue Start', duration: 16, order: 1),
+      PlaylistItem(id: 'ad-1', type: 'image', title: 'Ad', duration: 10, order: 2),
+      PlaylistItem(id: 'q-2', type: 'queue', title: 'Queue End', duration: 18, order: 3),
+    ];
+    final wrappedEff = buildEffectivePlaylist(wrapped, doctorStatus: 'ON_LEAVE');
+    expect(wrappedEff.map((i) => '${i.type}:${i.duration}').toList(), ['notice:16', 'image:10']);
+  });
+
+  test('effective playlist: no ads and paused states produce single continuous notice item when unavailable', () {
+    final queueOnly = [
+      PlaylistItem(id: 'q-1', type: 'queue', title: 'Queue', duration: 30, order: 1),
+    ];
+    expect(
+      buildEffectivePlaylist(queueOnly, doctorStatus: 'OFF_HOURS').map((i) => '${i.type}:${i.duration}').toList(),
+      ['notice:30'],
+    );
+    expect(
+      buildEffectivePlaylist([], doctorStatus: 'ON_LEAVE').map((i) => '${i.type}:${i.duration}').toList(),
+      ['notice:20'],
+    );
+
+    final mixed = [
+      PlaylistItem(id: 'ad-1', type: 'image', title: 'Ad', duration: 15, order: 1),
+      PlaylistItem(id: 'q-1', type: 'queue', title: 'Queue', duration: 12, order: 2),
+    ];
+    expect(
+      buildEffectivePlaylist(mixed, doctorStatus: 'OFF_HOURS', isPaused: true)
+          .map((i) => '${i.type}:${i.duration}')
+          .toList(),
+      ['notice:20'],
+    );
+  });
+
+  test('effective playlist: status changing mid-playback rebuilds and clamps index safely', () {
+    final mixed = [
+      PlaylistItem(id: 'ad-1', type: 'image', title: 'Ad 1', duration: 10, order: 1),
+      PlaylistItem(id: 'ad-2', type: 'video', title: 'Ad 2', duration: 20, order: 2),
+    ];
+    final offHoursList = buildEffectivePlaylist(mixed, doctorStatus: 'OFF_HOURS');
+    expect(offHoursList.length, 4);
+
+    final availableList = buildEffectivePlaylist(mixed, doctorStatus: 'AVAILABLE');
+    expect(availableList.length, 2);
+    expect(resolvePlaylistIndexOnReset(3, availableList.length), 0);
+    expect(availableList.map((i) => i.type).toList(), ['image', 'video']);
   });
 }

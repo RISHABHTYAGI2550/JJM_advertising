@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Campaign, MediaItem, Department, Screen, Playlist } from '../types';
 import { api, getBackendBaseUrl } from '../services/api';
+import { CampaignTabId } from '../utils/adminRoutes';
 
 interface CampaignsPageProps {
   campaigns: Campaign[];
@@ -29,6 +30,8 @@ interface CampaignsPageProps {
   screens: Screen[];
   playlists?: Playlist[];
   defaultAdDuration?: number;
+  activeTab?: CampaignTabId;
+  onTabChange?: (tab: CampaignTabId) => void;
   onOpenGlobalModal: () => void;
   onRefresh: () => void;
 }
@@ -40,10 +43,20 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
   screens,
   playlists = [],
   defaultAdDuration = 15,
+  activeTab: controlledTab,
+  onTabChange,
   onOpenGlobalModal,
   onRefresh,
 }) => {
-  const [activeTab, setActiveTab] = useState<'active' | 'scheduled' | 'paused' | 'expired'>('active');
+  const [internalTab, setInternalTab] = useState<CampaignTabId>('active');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: CampaignTabId) => {
+    if (onTabChange) {
+      onTabChange(tab);
+    } else {
+      setInternalTab(tab);
+    }
+  };
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<Campaign | null>(null);
 

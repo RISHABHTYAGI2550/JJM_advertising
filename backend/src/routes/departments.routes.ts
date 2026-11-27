@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { departmentRepo } from '../db/repositories/departmentRepository';
+import { floorRepo, UNASSIGNED_FLOOR_LABEL } from '../db/repositories/floorRepository';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { resolverService } from '../services/resolverService';
@@ -16,6 +17,22 @@ import {
 import { getSystemNow } from '../utils/testClock';
 
 const router = Router();
+
+const resolveFloorSelection = (
+  rawFloorId: unknown
+): { ok: true; floorId: string | null; floorName: string } | { ok: false; message: string } => {
+  if (rawFloorId === null) {
+    return { ok: true, floorId: null, floorName: UNASSIGNED_FLOOR_LABEL };
+  }
+  if (typeof rawFloorId === 'string' && rawFloorId.trim() !== '') {
+    const matchedFloor = floorRepo.getById(rawFloorId.trim());
+    if (!matchedFloor) {
+      return { ok: false, message: 'Selected floor does not exist.' };
+    }
+    return { ok: true, floorId: matchedFloor.id, floorName: matchedFloor.name };
+  }
+  return { ok: false, message: 'Please select a valid floor or Unassigned.' };
+};
 
 router.get('/', (req: Request, res: Response) => {
   const departments = departmentRepo.getAll();
@@ -34,7 +51,7 @@ router.post('/', (req: Request, res: Response) => {
   const {
     name,
     code,
-    floor,
+    floorId,
     doctorName,
     description,
     defaultQueueUrl,
@@ -57,6 +74,18 @@ router.post('/', (req: Request, res: Response) => {
 
   if (!cleanName || !cleanCode) {
     return res.status(400).json({ success: false, message: 'Department name and code are required.' });
+  }
+
+  const hasFloorId = Object.prototype.hasOwnProperty.call(req.body || {}, 'floorId');
+  let resolvedFloorId: string | null = null;
+  let resolvedFloorName = UNASSIGNED_FLOOR_LABEL;
+  if (hasFloorId) {
+    const floorCheck = resolveFloorSelection(floorId);
+    if (!floorCheck.ok) {
+      return res.status(400).json({ success: false, message: floorCheck.message });
+    }
+    resolvedFloorId = floorCheck.floorId;
+    resolvedFloorName = floorCheck.floorName;
   }
 
   const existing = departmentRepo.getByCode(cleanCode);
@@ -95,7 +124,8 @@ router.post('/', (req: Request, res: Response) => {
     const department = departmentRepo.create({
       name: cleanName,
       code: cleanCode,
-      floor: typeof floor === 'string' && floor.trim() ? floor.trim() : 'Ground Floor',
+      floorId: resolvedFloorId,
+      floor: resolvedFloorName,
       doctorName: typeof doctorName === 'string' ? doctorName.trim() : '',
       description: typeof description === 'string' ? description.trim() : '',
       defaultQueueUrl:
@@ -132,6 +162,10 @@ router.post('/', (req: Request, res: Response) => {
         `Created doctor leave for ${department.name} (${department.leaveFrom} to ${department.leaveTill})`
       );
     }
+    if (io) {
+      io.emit('departments:changed');
+      io.emit('floors:changed');
+    }
     return res.status(201).json({ success: true, department });
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || err?.message?.includes('UNIQUE constraint failed')) {
@@ -153,7 +187,7 @@ router.patch('/:id', (req: Request, res: Response) => {
   const {
     name,
     code,
-    floor,
+    floorId,
     doctorName,
     description,
     defaultQueueUrl,
@@ -250,7 +284,15 @@ router.patch('/:id', (req: Request, res: Response) => {
   };
   if (typeof name === 'string') updates.name = name.trim();
   if (cleanCode !== undefined) updates.code = cleanCode;
-  if (typeof floor === 'string') updates.floor = floor.trim();
+  const hasFloorId = Object.prototype.hasOwnProperty.call(req.body || {}, 'floorId');
+  if (hasFloorId) {
+    const floorCheck = resolveFloorSelection(floorId);
+    if (!floorCheck.ok) {
+      return res.status(400).json({ success: false, message: floorCheck.message });
+    }
+    updates.floorId = floorCheck.floorId;
+    updates.floor = floorCheck.floorName;
+  }
   if (typeof doctorName === 'string') updates.doctorName = doctorName.trim();
   if (typeof description === 'string') updates.description = description.trim();
   if (typeof defaultQueueUrl === 'string') updates.defaultQueueUrl = defaultQueueUrl.trim();
@@ -335,6 +377,11 @@ router.patch('/:id', (req: Request, res: Response) => {
       );
     }
 
+    if (io) {
+      io.emit('departments:changed');
+      io.emit('floors:changed');
+    }
+
     return res.json({ success: true, department });
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' || err?.message?.includes('UNIQUE constraint failed')) {
@@ -367,6 +414,10 @@ router.delete('/:id', (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Department not found' });
     }
     auditRepo.log('DELETE_DEPARTMENT', 'Department', req.params.id, `Deleted department ${department.name}`);
+    if (io) {
+      io.emit('departments:changed');
+      io.emit('floors:changed');
+    }
     return res.json({ success: true, message: 'Department deleted successfully' });
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || err?.message?.includes('FOREIGN KEY constraint failed')) {

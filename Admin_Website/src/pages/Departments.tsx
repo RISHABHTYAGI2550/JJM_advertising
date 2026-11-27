@@ -12,17 +12,15 @@ import {
   Sliders,
   AlertCircle,
   Clock,
+  CalendarOff,
 } from 'lucide-react';
-import { Department, Playlist, Screen, VisitingSlot } from '../types';
+import { Department, Floor, Playlist, Screen } from '../types';
 import { api } from '../services/api';
+import { DOCTOR_NOTICE_THEMES } from '../utils/doctorThemes';
+import { DepartmentFormModal } from '../components/DepartmentFormModal';
 import {
-  DAY_OPTIONS,
   DEFAULT_LEAVE_MESSAGE,
   DEFAULT_LEAVE_TITLE,
-  DEFAULT_OFF_HOURS_MESSAGE,
-  DEFAULT_OFF_HOURS_TITLE,
-  DEFAULT_VISITING_DAYS,
-  DEFAULT_VISITING_SLOTS,
   evaluateDoctorSchedule,
   formatLeaveDateLabel,
   formatTimingList,
@@ -30,14 +28,15 @@ import {
   getDepartmentLeaveState,
   getKolkataTimeParts,
   validateDepartmentLeave,
-  validateDepartmentSchedule,
 } from '../utils/visitingHours';
 
 interface DepartmentsPageProps {
   departments: Department[];
+  floors: Floor[];
   screens: Screen[];
   playlists: Playlist[];
   onRefresh: () => void;
+  onNavigateToManageFloors?: () => void;
 }
 
 const getApiErrorMessage = (err: any, fallback: string): string => {
@@ -46,32 +45,17 @@ const getApiErrorMessage = (err: any, fallback: string): string => {
 
 export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   departments,
+  floors,
   screens,
   playlists,
   onRefresh,
+  onNavigateToManageFloors,
 }) => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [selectedDeptDetail, setSelectedDeptDetail] = useState<Department | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  // Form states for Add/Edit
-  const [name, setName] = useState('');
-  const [code, setCode] = useState('');
-  const [floor, setFloor] = useState('');
-  const [doctorName, setDoctorName] = useState('');
-  const [description, setDescription] = useState('');
-  const [defaultQueueUrl, setDefaultQueueUrl] = useState('');
-
-  // Visiting Time states
-  const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [visitingDays, setVisitingDays] = useState<number[]>(DEFAULT_VISITING_DAYS);
-  const [visitingSlots, setVisitingSlots] = useState<VisitingSlot[]>(DEFAULT_VISITING_SLOTS);
-  const [offHoursTitle, setOffHoursTitle] = useState(DEFAULT_OFF_HOURS_TITLE);
-  const [offHoursMessage, setOffHoursMessage] = useState(DEFAULT_OFF_HOURS_MESSAGE);
-
-  const [loading, setLoading] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
   // Doctor Leave modal state
@@ -136,16 +120,38 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   const getScheduleBadge = (dept: Department, now: Date) => {
     const leaveState = getDepartmentLeaveState(dept, now);
     if (leaveState === 'ACTIVE') {
-      return { label: 'On Leave', className: 'badge-offline', dot: 'offline' };
+      const t = DOCTOR_NOTICE_THEMES.ON_LEAVE;
+      return {
+        label: 'On Leave',
+        className: '',
+        dot: '',
+        style: {
+          backgroundColor: t.cardBadgeBg,
+          color: t.cardBadgeText,
+          border: `1px solid ${t.cardBadgeBorder}`,
+        },
+        icon: 'leave' as const,
+      };
     }
     if (!dept.scheduleEnabled) {
-      return { label: 'Schedule Off', className: 'badge-neutral', dot: 'offline' };
+      return { label: 'Schedule Off', className: 'badge-neutral', dot: 'offline', style: undefined, icon: null };
     }
     const evalRes = evaluateDoctorSchedule(dept, now);
     if (evalRes.status === 'AVAILABLE') {
-      return { label: 'Available', className: 'badge-online', dot: 'online' };
+      return { label: 'Available', className: 'badge-online', dot: 'online', style: undefined, icon: null };
     }
-    return { label: 'Outside Hours', className: 'badge-warning', dot: 'warning' };
+    const t = DOCTOR_NOTICE_THEMES.OFF_HOURS;
+    return {
+      label: 'Outside Hours',
+      className: '',
+      dot: '',
+      style: {
+        backgroundColor: t.cardBadgeBg,
+        color: t.cardBadgeText,
+        border: `1px solid ${t.cardBadgeBorder}`,
+      },
+      icon: 'clock' as const,
+    };
   };
 
   const openLeaveModal = (dept: Department, e?: React.MouseEvent) => {
@@ -247,150 +253,14 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   };
 
   const openAddModal = () => {
-    setFormError(null);
-    setName('');
-    setCode('');
-    setFloor('1st Floor');
-    setDoctorName('');
-    setDescription('');
-    setDefaultQueueUrl('');
-    setScheduleEnabled(false);
-    setVisitingDays([...DEFAULT_VISITING_DAYS]);
-    setVisitingSlots(DEFAULT_VISITING_SLOTS.map((s) => ({ ...s })));
-    setOffHoursTitle(DEFAULT_OFF_HOURS_TITLE);
-    setOffHoursMessage(DEFAULT_OFF_HOURS_MESSAGE);
+    setEditingDept(null);
     setShowAddModal(true);
   };
 
   const openEditModal = (dept: Department, e: React.MouseEvent) => {
     e.stopPropagation();
-    setFormError(null);
+    setShowAddModal(false);
     setEditingDept(dept);
-    setName(dept.name);
-    setCode(dept.code);
-    setFloor(dept.floor || '');
-    setDoctorName(dept.doctorName || '');
-    setDescription(dept.description || '');
-    setDefaultQueueUrl(dept.defaultQueueUrl || '');
-    setScheduleEnabled(Boolean(dept.scheduleEnabled));
-    setVisitingDays(dept.visitingDays?.length ? [...dept.visitingDays] : [...DEFAULT_VISITING_DAYS]);
-    setVisitingSlots(
-      dept.visitingSlots?.length
-        ? dept.visitingSlots.map((s) => ({ ...s }))
-        : DEFAULT_VISITING_SLOTS.map((s) => ({ ...s }))
-    );
-    setOffHoursTitle(dept.offHoursTitle || DEFAULT_OFF_HOURS_TITLE);
-    setOffHoursMessage(dept.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE);
-  };
-
-  const toggleVisitingDay = (dayVal: number) => {
-    setVisitingDays((prev) =>
-      prev.includes(dayVal) ? prev.filter((d) => d !== dayVal) : [...prev, dayVal]
-    );
-  };
-
-  const handleToggleSchedule = (enabled: boolean) => {
-    setScheduleEnabled(enabled);
-    if (enabled && visitingSlots.length === 0) {
-      setVisitingSlots(DEFAULT_VISITING_SLOTS.map((s) => ({ ...s })));
-    }
-    if (enabled && visitingDays.length === 0) {
-      setVisitingDays([...DEFAULT_VISITING_DAYS]);
-    }
-  };
-
-  const updateSlotField = (index: number, field: 'start' | 'end', value: string) => {
-    setVisitingSlots((prev) => prev.map((slot, idx) => (idx === index ? { ...slot, [field]: value } : slot)));
-  };
-
-  const addSlotRow = () => {
-    if (visitingSlots.length >= 3) return;
-    const lastEnd = visitingSlots[visitingSlots.length - 1]?.end || '14:00';
-    const nextStart = lastEnd < '17:00' ? '17:00' : '18:00';
-    const nextEnd = nextStart === '17:00' ? '20:00' : '21:00';
-    setVisitingSlots((prev) => [...prev, { start: nextStart, end: nextEnd }]);
-  };
-
-  const removeSlotRow = (index: number) => {
-    setVisitingSlots((prev) => prev.filter((_, idx) => idx !== index));
-  };
-
-  const buildPayload = () => ({
-    name: name.trim(),
-    code: code.trim(),
-    floor: floor.trim(),
-    doctorName: doctorName.trim(),
-    description: description.trim(),
-    defaultQueueUrl: defaultQueueUrl.trim(),
-    scheduleEnabled,
-    visitingDays,
-    visitingSlots,
-    offHoursTitle: offHoursTitle.trim() || DEFAULT_OFF_HOURS_TITLE,
-    offHoursMessage: offHoursMessage.trim(),
-  });
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    const check = validateDepartmentSchedule({
-      scheduleEnabled,
-      visitingDays,
-      visitingSlots,
-      offHoursMessage,
-    });
-    if (!check.valid) {
-      setFormError(check.error || 'Invalid visiting schedule.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await api.post('/departments', buildPayload());
-      if (!res.data?.success) {
-        setFormError(res.data?.message || 'Failed to create department.');
-        return;
-      }
-      setShowAddModal(false);
-      onRefresh();
-    } catch (err: any) {
-      setFormError(getApiErrorMessage(err, 'Failed to create department.'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleUpdate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingDept) return;
-    setFormError(null);
-    const check = validateDepartmentSchedule({
-      scheduleEnabled,
-      visitingDays,
-      visitingSlots,
-      offHoursMessage,
-    });
-    if (!check.valid) {
-      setFormError(check.error || 'Invalid visiting schedule.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await api.patch(`/departments/${editingDept.id}`, buildPayload());
-      if (!res.data?.success) {
-        setFormError(res.data?.message || 'Failed to update department.');
-        return;
-      }
-      if (selectedDeptDetail?.id === editingDept.id && res.data.department) {
-        setSelectedDeptDetail(res.data.department);
-      }
-      setEditingDept(null);
-      onRefresh();
-    } catch (err: any) {
-      setFormError(getApiErrorMessage(err, 'Failed to update department.'));
-    } finally {
-      setLoading(false);
-    }
   };
 
   const handleDelete = async (id: string, deptName: string, e: React.MouseEvent) => {
@@ -414,19 +284,6 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
 
   const nowDate = new Date(nowTick);
   const selectedDeptScreens = selectedDeptDetail ? getDepartmentScreens(selectedDeptDetail.id) : [];
-
-  const livePreviewEval = evaluateDoctorSchedule(
-    {
-      name: name.trim() || 'Department',
-      doctorName: doctorName.trim() || 'Doctor',
-      scheduleEnabled: true,
-      visitingDays,
-      visitingSlots,
-      offHoursTitle: offHoursTitle.trim() || DEFAULT_OFF_HOURS_TITLE,
-      offHoursMessage: offHoursMessage.trim() || DEFAULT_OFF_HOURS_MESSAGE,
-    },
-    nowDate
-  );
 
   const leavePreviewEval = leaveDept
     ? evaluateDoctorSchedule(
@@ -572,13 +429,19 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                           {dept.name}
                         </div>
                         <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                          {dept.floor || 'Floor not set'} • Code: {dept.code}
+                          {dept.floor || 'Unassigned'} • Code: {dept.code}
                         </div>
                       </div>
                     </div>
 
-                    <span className={`badge ${scheduleBadge.className}`}>
-                      <span className={`status-dot ${scheduleBadge.dot}`} />
+                    <span className={`badge ${scheduleBadge.className}`} style={scheduleBadge.style}>
+                      {scheduleBadge.icon === 'leave' ? (
+                        <CalendarOff size={11} />
+                      ) : scheduleBadge.icon === 'clock' ? (
+                        <Clock size={11} />
+                      ) : (
+                        <span className={`status-dot ${scheduleBadge.dot}`} />
+                      )}
                       {scheduleBadge.label}
                     </span>
                   </div>
@@ -697,9 +560,19 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                       {leaveState !== 'NONE' && (
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                           <span
-                            className={`badge ${leaveState === 'ACTIVE' ? 'badge-offline' : 'badge-warning'}`}
-                            style={{ fontSize: '10px' }}
+                            className={`badge ${leaveState === 'ACTIVE' ? '' : 'badge-warning'}`}
+                            style={
+                              leaveState === 'ACTIVE'
+                                ? {
+                                    fontSize: '10px',
+                                    backgroundColor: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBg,
+                                    color: DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeText,
+                                    border: `1px solid ${DOCTOR_NOTICE_THEMES.ON_LEAVE.cardBadgeBorder}`,
+                                  }
+                                : { fontSize: '10px' }
+                            }
                           >
+                            {leaveState === 'ACTIVE' && <CalendarOff size={10} />}
                             {leaveState === 'ACTIVE'
                               ? `On Leave till ${formatLeaveDateLabel(dept.leaveTill, false)}`
                               : `Leave Scheduled from ${formatLeaveDateLabel(dept.leaveFrom, false)}`}
@@ -804,7 +677,7 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-secondary)' }}>Floor Location:</span>
                   <span style={{ fontWeight: 600, color: 'var(--dark)' }}>
-                    {selectedDeptDetail.floor || 'Floor not set'}
+                    {selectedDeptDetail.floor || 'Unassigned'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -966,407 +839,23 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
         </div>
       )}
 
-      {/* Add / Edit Department Modal */}
-      {(showAddModal || editingDept) && (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            setShowAddModal(false);
-            setEditingDept(null);
-            setFormError(null);
-          }}
-        >
-          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '620px' }}>
-            <div className="modal-header">
-              <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--dark)' }}>
-                {editingDept ? 'Edit Department' : 'Add New Department'}
-              </h3>
-              <button
-                className="btn-ghost"
-                onClick={() => {
-                  setShowAddModal(false);
-                  setEditingDept(null);
-                  setFormError(null);
-                }}
-                style={{ padding: '4px' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={editingDept ? handleUpdate : handleCreate}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {formError && (
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-sm)',
-                      backgroundColor: 'var(--danger-subtle)',
-                      border: '1px solid #F8C8CB',
-                      color: 'var(--danger)',
-                      fontSize: '12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                    }}
-                  >
-                    <AlertCircle size={15} style={{ flexShrink: 0 }} />
-                    <span>{formError}</span>
-                  </div>
-                )}
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Department Name</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Cardiology OPD"
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Department Code</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      placeholder="e.g. DOC040"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Doctor Name</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={doctorName}
-                      onChange={(e) => setDoctorName(e.target.value)}
-                      placeholder="Enter assigned doctor name"
-                    />
-                  </div>
-
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Floor Location</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={floor}
-                      onChange={(e) => setFloor(e.target.value)}
-                      placeholder="e.g. 2nd Floor, Wing B"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Doctor OPD Queue URL</label>
-                  <input
-                    type="url"
-                    className="form-input"
-                    value={defaultQueueUrl}
-                    onChange={(e) => setDefaultQueueUrl(e.target.value)}
-                    placeholder="https://hms.jjmhospitalkashipur.com/qd/DOC038"
-                    required
-                  />
-                </div>
-
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Description (Optional)</label>
-                  <textarea
-                    className="form-textarea"
-                    rows={2}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Brief description of the department..."
-                  />
-                </div>
-
-                {/* Visiting Time Section */}
-                <div
-                  style={{
-                    marginTop: '4px',
-                    padding: '16px',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid #E2D5E8',
-                    backgroundColor: '#FAF8FC',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '14px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Clock size={16} color="var(--primary)" />
-                      <div>
-                        <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--dark)' }}>
-                          Visiting Time
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                          Show an off-hours notice on department TVs outside doctor OPD hours (Asia/Kolkata).
-                        </div>
-                      </div>
-                    </div>
-
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        cursor: 'pointer',
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        color: scheduleEnabled ? 'var(--primary)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={scheduleEnabled}
-                        onChange={(e) => handleToggleSchedule(e.target.checked)}
-                        style={{ width: '17px', height: '17px', accentColor: 'var(--primary)' }}
-                      />
-                      <span>{scheduleEnabled ? 'Enabled' : 'Disabled'}</span>
-                    </label>
-                  </div>
-
-                  {/* Visiting Days */}
-                  <div>
-                    <label className="form-label" style={{ marginBottom: '6px' }}>
-                      Visiting Days
-                    </label>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                      {DAY_OPTIONS.map((day) => {
-                        const active = visitingDays.includes(day.value);
-                        return (
-                          <label
-                            key={day.value}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                              padding: '5px 10px',
-                              borderRadius: 'var(--radius-sm)',
-                              border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                              backgroundColor: active ? 'var(--primary-subtle)' : '#FFFFFF',
-                              color: active ? 'var(--primary)' : 'var(--text-secondary)',
-                              fontSize: '12px',
-                              fontWeight: active ? 600 : 500,
-                              cursor: 'pointer',
-                              userSelect: 'none',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={active}
-                              onChange={() => toggleVisitingDay(day.value)}
-                              style={{ accentColor: 'var(--primary)' }}
-                            />
-                            <span>{day.short}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Visiting Time Slots (1 to 3) */}
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                      <label className="form-label" style={{ marginBottom: 0 }}>
-                        Visiting Time Slots (1–3 slots, 24h picker)
-                      </label>
-                      {visitingSlots.length < 3 && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={addSlotRow}
-                          style={{ padding: '4px 10px', fontSize: '11px' }}
-                        >
-                          <Plus size={12} />
-                          <span>Add Slot</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {visitingSlots.map((slot, idx) => (
-                        <div
-                          key={idx}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            flexWrap: 'wrap',
-                            padding: '8px 10px',
-                            backgroundColor: '#FFFFFF',
-                            border: '1px solid var(--border)',
-                            borderRadius: 'var(--radius-sm)',
-                          }}
-                        >
-                          <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', minWidth: '44px' }}>
-                            Slot {idx + 1}
-                          </span>
-                          <input
-                            type="time"
-                            className="form-input"
-                            style={{ width: '130px', height: '34px' }}
-                            value={slot.start}
-                            onChange={(e) => updateSlotField(idx, 'start', e.target.value)}
-                          />
-                          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>to</span>
-                          <input
-                            type="time"
-                            className="form-input"
-                            style={{ width: '130px', height: '34px' }}
-                            value={slot.end}
-                            onChange={(e) => updateSlotField(idx, 'end', e.target.value)}
-                          />
-                          {(visitingSlots.length > 1 || !scheduleEnabled) && (
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => removeSlotRow(idx)}
-                              title="Remove slot"
-                              style={{ marginLeft: 'auto', padding: '4px 8px' }}
-                            >
-                              <Trash2 size={12} color="var(--danger)" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Off-hours Title & Message */}
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Off-Hours TV Title</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={offHoursTitle}
-                      onChange={(e) => setOffHoursTitle(e.target.value)}
-                      placeholder={DEFAULT_OFF_HOURS_TITLE}
-                    />
-                  </div>
-
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Off-Hours TV Message (Hindi or English, multi-line supported)</label>
-                    <textarea
-                      className="form-textarea"
-                      rows={3}
-                      value={offHoursMessage}
-                      onChange={(e) => setOffHoursMessage(e.target.value)}
-                      placeholder={DEFAULT_OFF_HOURS_MESSAGE}
-                    />
-                    <div
-                      style={{
-                        marginTop: '6px',
-                        padding: '8px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        backgroundColor: '#FFFFFF',
-                        border: '1px solid var(--border)',
-                        fontSize: '11px',
-                        color: 'var(--text-secondary)',
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      <strong>Placeholders:</strong>{' '}
-                      <code>{'{doctor}'}</code> (doctor name),{' '}
-                      <code>{'{department}'}</code> (department name),{' '}
-                      <code>{'{timing}'}</code> (12-hour visiting slots),{' '}
-                      <code>{'{next}'}</code> (next visiting day &amp; time).
-                    </div>
-                  </div>
-
-                  {/* Live TV Preview */}
-                  <div>
-                    <label className="form-label">Live Off-Hours TV Preview</label>
-                    <div
-                      style={{
-                        background: 'linear-gradient(135deg, #1E102E 0%, #4A2368 55%, #6B3A8A 100%)',
-                        borderRadius: 'var(--radius-md)',
-                        padding: '20px',
-                        color: '#FFFFFF',
-                        textAlign: 'center',
-                        border: '2px solid #2B2836',
-                        boxShadow: '0 8px 20px rgba(30, 16, 46, 0.25)',
-                        fontFamily: "'Plus Jakarta Sans', 'Noto Sans Devanagari', sans-serif",
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'inline-block',
-                          padding: '3px 10px',
-                          borderRadius: '999px',
-                          backgroundColor: 'rgba(255, 255, 255, 0.14)',
-                          color: '#E9D5FF',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          marginBottom: '10px',
-                        }}
-                      >
-                        {name.trim() || 'Department'}{doctorName.trim() ? ` • ${doctorName.trim()}` : ''}
-                      </div>
-                      <div style={{ fontSize: '18px', fontWeight: 800, marginBottom: '8px' }}>
-                        {livePreviewEval.title}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '13px',
-                          lineHeight: 1.55,
-                          color: '#F3E8FF',
-                          whiteSpace: 'pre-line',
-                          maxWidth: '460px',
-                          margin: '0 auto 12px',
-                        }}
-                      >
-                        {livePreviewEval.message}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '11px',
-                          color: '#D8B4FE',
-                          borderTop: '1px solid rgba(255, 255, 255, 0.16)',
-                          paddingTop: '8px',
-                        }}
-                      >
-                        Visiting Hours: {livePreviewEval.timing} • Next Visit: {livePreviewEval.next}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => {
-                    setShowAddModal(false);
-                    setEditingDept(null);
-                    setFormError(null);
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
-                  disabled={loading}
-                >
-                  {loading ? 'Saving...' : editingDept ? 'Save Changes' : 'Create Department'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Shared Add / Edit Department Modal */}
+      <DepartmentFormModal
+        isOpen={showAddModal || editingDept !== null}
+        editingDept={editingDept}
+        floors={floors}
+        onClose={() => {
+          setShowAddModal(false);
+          setEditingDept(null);
+        }}
+        onSaved={(savedDept) => {
+          if (savedDept && selectedDeptDetail?.id === savedDept.id) {
+            setSelectedDeptDetail(savedDept);
+          }
+          onRefresh();
+        }}
+        onNavigateToManageFloors={onNavigateToManageFloors}
+      />
 
       {/* Doctor Leave Modal */}
       {leaveDept && (
@@ -1528,71 +1017,90 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                 </div>
 
                 {/* Live TV Preview */}
-                {leavePreviewEval && (
+                {leavePreviewEval && (() => {
+                  const theme = DOCTOR_NOTICE_THEMES.ON_LEAVE;
+                  return (
                   <div>
                     <label className="form-label">Live Leave TV Preview</label>
                     <div
                       style={{
-                        background: 'linear-gradient(135deg, #1E102E 0%, #4A2368 55%, #6B3A8A 100%)',
+                        background: theme.backgroundGradient,
                         borderRadius: 'var(--radius-md)',
-                        padding: '20px',
-                        color: '#FFFFFF',
+                        padding: '16px',
                         textAlign: 'center',
-                        border: '2px solid #2B2836',
+                        border: `1.5px solid ${theme.cardBorder}`,
                         fontFamily: "'Plus Jakarta Sans', 'Noto Sans Devanagari', sans-serif",
                       }}
                     >
                       <div
                         style={{
-                          display: 'inline-block',
-                          padding: '3px 10px',
-                          borderRadius: '999px',
-                          backgroundColor: 'rgba(255, 255, 255, 0.14)',
-                          color: '#E9D5FF',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          marginBottom: '10px',
+                          backgroundColor: theme.cardBackground,
+                          border: `1px solid ${theme.cardBorder}`,
+                          borderRadius: '14px',
+                          padding: '18px',
+                          boxShadow: theme.cardShadow,
+                          color: theme.titleColor,
                         }}
                       >
-                        {leaveDept.name}
-                        {leaveDept.doctorName ? ` • ${leaveDept.doctorName}` : ''}
-                      </div>
-                      <div style={{ fontSize: '18px', fontWeight: 800, marginBottom: '8px' }}>
-                        {leavePreviewEval.title}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '13px',
-                          lineHeight: 1.55,
-                          color: '#F3E8FF',
-                          whiteSpace: 'pre-line',
-                          maxWidth: '460px',
-                          margin: '0 auto',
-                        }}
-                      >
-                        {leavePreviewEval.message}
-                      </div>
-                      {leaveShowTiming && leavePreviewEval.timing && (
                         <div
                           style={{
-                            marginTop: '14px',
-                            padding: '10px 14px',
-                            borderRadius: '10px',
-                            backgroundColor: 'rgba(255, 255, 255, 0.12)',
-                            border: '1px solid rgba(255, 255, 255, 0.22)',
-                            fontSize: '12px',
-                            color: '#F3E8FF',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            backgroundColor: theme.pillBackground,
+                            border: `1px solid ${theme.pillBorder}`,
+                            color: theme.pillText,
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            marginBottom: '10px',
                           }}
                         >
-                          <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.06em', color: '#D8B4FE', fontWeight: 700 }}>
-                            Regular Visiting Hours
-                          </div>
-                          <div style={{ fontWeight: 600, marginTop: '2px' }}>{leavePreviewEval.timing}</div>
+                          <CalendarOff size={12} color={theme.iconColor} />
+                          <span>
+                            {leaveDept.name}
+                            {leaveDept.doctorName ? ` • ${leaveDept.doctorName}` : ''}
+                          </span>
                         </div>
-                      )}
+                        <div style={{ fontSize: '18px', fontWeight: 800, marginBottom: '8px', color: theme.titleColor }}>
+                          {leavePreviewEval.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '13px',
+                            lineHeight: 1.55,
+                            color: theme.messageColor,
+                            whiteSpace: 'pre-line',
+                            maxWidth: '460px',
+                            margin: '0 auto',
+                          }}
+                        >
+                          {leavePreviewEval.message}
+                        </div>
+                        {leaveShowTiming && leavePreviewEval.timing && (
+                          <div
+                            style={{
+                              marginTop: '14px',
+                              padding: '10px 14px',
+                              borderRadius: '10px',
+                              backgroundColor: theme.timingBoxBackground,
+                              border: `1px solid ${theme.timingBoxBorder}`,
+                              fontSize: '12px',
+                              color: theme.timingValueColor,
+                            }}
+                          >
+                            <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.06em', color: theme.timingLabelColor, fontWeight: 700 }}>
+                              Regular Visiting Hours
+                            </div>
+                            <div style={{ fontWeight: 600, marginTop: '2px', color: theme.timingValueColor }}>{leavePreviewEval.timing}</div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
 
               <div className="modal-footer">

@@ -43,11 +43,14 @@ export function runMigration() {
   if (Array.isArray(data.departments)) {
     for (const d of data.departments) {
       if (!departmentRepo.getById(d.id)) {
+        const floorText = (d.floor || '').trim();
+        const isUnassigned = !floorText || floorText.toLowerCase() === 'unknown floor' || floorText.toLowerCase() === 'unassigned';
         departmentRepo.create({
           id: d.id,
           name: d.name,
           code: d.code,
-          floor: d.floor || 'Ground Floor',
+          floorId: null,
+          floor: isUnassigned ? 'Unassigned' : floorText,
           description: d.description || '',
           defaultQueueUrl: d.defaultQueueUrl || 'https://hms.jjmhospitalkashipur.com/qd',
           defaultPlaylistId: d.defaultPlaylistId,
@@ -64,7 +67,8 @@ export function runMigration() {
       id: 'DEP-OPD',
       name: 'Outpatient Department (OPD)',
       code: 'OPD',
-      floor: 'Ground Floor',
+      floorId: null,
+      floor: 'Unassigned',
       description: 'General Doctor OPD and Consulting Rooms',
       defaultQueueUrl: 'https://hms.jjmhospitalkashipur.com/qd',
       status: 'active',

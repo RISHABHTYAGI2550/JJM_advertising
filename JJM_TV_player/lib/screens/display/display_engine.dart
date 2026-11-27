@@ -20,6 +20,7 @@ import '../../core/queue/queue_monitor.dart';
 import '../../core/config/app_config.dart';
 import '../../core/native/kiosk_channel.dart';
 import '../../core/schedule/visiting_hours.dart';
+import '../../core/theme/doctor_notice_theme.dart';
 import '../../models/display_models.dart';
 import '../pairing/pairing_view.dart';
 
@@ -125,6 +126,22 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   bool get _isDoctorUnavailable =>
       _doctorScheduleEval?.status == 'ON_LEAVE' || _doctorScheduleEval?.status == 'OFF_HOURS';
 
+  List<PlaylistItem> get _effectivePlaylist {
+    final raw = _config?.playlist ?? const <PlaylistItem>[];
+    final status = _doctorScheduleEval?.status ?? 'AVAILABLE';
+    return buildEffectivePlaylist(raw, doctorStatus: status, isPaused: _isCampaignPaused);
+  }
+
+  void _stopActiveVideo() {
+    final controller = _videoController;
+    _videoController = null;
+    if (controller != null) {
+      controller.setVolume(0.0).catchError((_) {});
+      controller.pause().catchError((_) {});
+      controller.dispose().catchError((_) {});
+    }
+  }
+
   void _syncSocketDiagnostics([DisplayState? stateOverride]) {
     final activeState = stateOverride ?? _currentState;
     final doctorStatus = _doctorScheduleEval?.status ?? 'AVAILABLE';
@@ -147,6 +164,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   }
 
   void _refreshDoctorSchedule({bool triggerRebuild = true}) {
+    final String? previousStatus = _doctorScheduleEval?.status;
     final correctedUtc = applyClockOffset(DateTime.now().toUtc(), _clockOffsetMs);
     final nextEval = evaluateDoctorSchedule(_config?.settings['doctor'], nowUtc: correctedUtc);
     final statusChanged = _doctorScheduleEval?.status != nextEval.status ||
@@ -157,24 +175,41 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
     final wasUnavailable = _wasDoctorUnavailable;
     final isNowUnavailable = nextEval.status == 'ON_LEAVE' || nextEval.status == 'OFF_HOURS';
+    final availabilityChanged = previousStatus != null && previousStatus != nextEval.status;
 
     _doctorScheduleEval = nextEval;
     _wasDoctorUnavailable = isNowUnavailable;
     _queueMonitor.setPaused(isNowUnavailable);
+
+    if (!wasUnavailable && isNowUnavailable) {
+      // Never keep HMS queue WebView loaded/mounted while doctor is unavailable
+      if (_webViewController != null && !kIsWeb) {
+        _webViewController!.loadRequest(Uri.parse('about:blank')).catchError((_) {});
+      }
+      _webViewController = null;
+      _loadedQueueUrl = null;
+    }
 
     if (wasUnavailable && !isNowUnavailable) {
       _queueMonitor.notifyQueueUpdated();
       if (_currentState == DisplayState.DEGRADED || _currentState == DisplayState.RECOVERING) {
         _transitionTo(DisplayState.QUEUE);
       }
-      if (!kIsWeb && _webViewController != null) {
-        _webViewController!.reload().catchError((_) {});
+      if (_config != null && _config!.queueUrl.isNotEmpty) {
+        _setupWebView(_config!.queueUrl);
       }
     }
 
     _syncSocketDiagnostics();
     _checkNightlySoftRestart(correctedUtc);
-    if (triggerRebuild && statusChanged && mounted) {
+
+    if (availabilityChanged && _config != null && _currentState != DisplayState.EMERGENCY) {
+      _itemTimer?.cancel();
+      _itemTimer = null;
+      _stopActiveVideo();
+      _currentIndex = 0;
+      _startDisplayLoop();
+    } else if (triggerRebuild && statusChanged && mounted) {
       setState(() {});
     }
   }
@@ -377,9 +412,10 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
     final queueUrlChanged = _loadedQueueUrl != newConfig.queueUrl;
     _config = newConfig;
-    if (_currentIndex >= newConfig.playlist.length) {
-      _currentIndex = 0;
-    }
+    _itemTimer?.cancel();
+    _itemTimer = null;
+    _stopActiveVideo();
+    _currentIndex = 0;
     _isCampaignPaused = newConfig.settings['isPaused'] == true;
     _isPowerOff = newConfig.settings['powerState'] == 'off';
     _queueMonitor.updateThreshold(newConfig.staleThresholdSeconds);
@@ -396,7 +432,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       heartbeatSeconds: parsedHeartbeat,
     );
 
-    if (queueUrlChanged || _webViewController == null) {
+    if (!_isDoctorUnavailable && (queueUrlChanged || _webViewController == null)) {
       _setupWebView(newConfig.queueUrl);
     }
 
@@ -665,6 +701,9 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _emergencyAutoDismissTimer = null;
 
     if (announcement != null && announcement['active'] != false) {
+      _itemTimer?.cancel();
+      _itemTimer = null;
+      _stopActiveVideo();
       _config?.settings['emergencyAnnouncement'] = announcement;
       final bool isNew = _currentState != DisplayState.EMERGENCY;
       _transitionTo(DisplayState.EMERGENCY);
@@ -710,36 +749,40 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
   void _startDisplayLoop() {
     _itemTimer?.cancel();
+    _itemTimer = null;
     if (_currentState == DisplayState.EMERGENCY) return;
 
     if (_isPowerOff) {
-      _transitionTo(DisplayState.QUEUE);
-      _videoController?.pause();
-      return;
-    }
-
-    if (_config == null || _config!.playlist.isEmpty || _isCampaignPaused) {
+      _stopActiveVideo();
       _transitionTo(DisplayState.QUEUE);
       return;
     }
 
-    if (_currentIndex >= _config!.playlist.length) {
-      _currentIndex = 0;
+    final playlist = _effectivePlaylist;
+    if (_config == null || playlist.isEmpty) {
+      _stopActiveVideo();
+      _transitionTo(DisplayState.QUEUE);
+      return;
     }
 
-    final currentItem = _config!.playlist[_currentIndex];
-    final durationSeconds = currentItem.duration > 0 ? currentItem.duration : 15;
+    _currentIndex = resolvePlaylistIndexOnReset(_currentIndex, playlist.length);
 
-    if (currentItem.type == 'queue') {
+    final currentItem = playlist[_currentIndex];
+    final durationSeconds = currentItem.duration > 0 ? currentItem.duration : 20;
+
+    if (currentItem.type == 'queue' || currentItem.type == 'notice') {
+      _stopActiveVideo();
       _transitionTo(DisplayState.QUEUE);
     } else {
       _transitionTo(DisplayState.AD_PLAYBACK);
       if (currentItem.type == 'video' && currentItem.mediaUrl != null) {
         _playVideo(currentItem.mediaUrl!, currentItem.muted);
+      } else {
+        _stopActiveVideo();
       }
     }
 
-    if (_config!.playlist.length > 1 && !_isCampaignPaused) {
+    if (playlist.length > 1) {
       _itemTimer = Timer(Duration(seconds: durationSeconds), () {
         _nextPlaylistItem();
       });
@@ -747,13 +790,12 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   }
 
   void _nextPlaylistItem() {
-    if (_config == null || _config!.playlist.isEmpty) return;
-    _videoController?.pause();
-    _videoController?.dispose();
-    _videoController = null;
+    final playlist = _effectivePlaylist;
+    if (_config == null || playlist.isEmpty) return;
+    _stopActiveVideo();
 
     setState(() {
-      _currentIndex = (_currentIndex + 1) % _config!.playlist.length;
+      _currentIndex = (_currentIndex + 1) % playlist.length;
     });
 
     _startDisplayLoop();
@@ -814,15 +856,20 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
-    final currentItem = (_config != null && _config!.playlist.isNotEmpty)
-        ? _config!.playlist[_currentIndex]
-        : null;
+    final playlist = _effectivePlaylist;
+    final int safeIndex = resolvePlaylistIndexOnReset(_currentIndex, playlist.length);
+    final currentItem = playlist.isNotEmpty ? playlist[safeIndex] : null;
     final mediaUrl = _resolveMediaUrl(currentItem?.mediaUrl);
 
     final emergency = _config?.settings['emergencyAnnouncement'];
     final bool isEmergencyActive = _currentState == DisplayState.EMERGENCY && emergency != null;
-    final bool isAdActive = _currentState == DisplayState.AD_PLAYBACK && !_isCampaignPaused;
-    final bool showDoctorOverlay = !isEmergencyActive && !isAdActive && _isDoctorUnavailable && _doctorScheduleEval != null;
+    final bool isAdActive = !isEmergencyActive &&
+        !_isPowerOff &&
+        _currentState == DisplayState.AD_PLAYBACK &&
+        currentItem != null &&
+        currentItem.type != 'queue' &&
+        currentItem.type != 'notice';
+    final bool showDoctorOverlay = !isEmergencyActive && !_isPowerOff && !isAdActive && _isDoctorUnavailable && _doctorScheduleEval != null;
 
     final int rotationDegrees = _config?.settings['rotation'] ?? 0;
     final int quarterTurns = rotationDegrees ~/ 90;
@@ -836,11 +883,13 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // LAYER 1: Doctor OPD Live Queue (WebView)
-              if (!kIsWeb && _webViewController != null)
-                WebViewWidget(controller: _webViewController!)
-              else
-                _buildQueuePlaceholder(),
+              // LAYER 1: Doctor OPD Live Queue (WebView never mounted/visible while doctor unavailable)
+              if (!_isDoctorUnavailable && !_isPowerOff) ...[
+                if (!kIsWeb && _webViewController != null)
+                  WebViewWidget(controller: _webViewController!)
+                else
+                  _buildQueuePlaceholder(),
+              ],
 
               // LAYER 2: Scheduled Campaign Ad (Video / Poster Overlay — keeps normal rotation)
               if (isAdActive)
@@ -980,6 +1029,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   }
 
   Widget _buildOffHoursOverlay(DoctorScheduleEvaluation eval) {
+    final theme = DoctorNoticeThemes.forStatus(eval.status);
     final doctorMap = _config?.settings['doctor'];
     final doctorName = (doctorMap is Map ? doctorMap['name']?.toString() : null)?.trim() ?? '';
     final deptName = _config?.departmentName ?? 'Department';
@@ -997,15 +1047,11 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
         (eval.status == 'OFF_HOURS' || (eval.status == 'ON_LEAVE' && eval.showTiming)) && eval.timing.isNotEmpty;
 
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF1E102E),
-            Color(0xFF4A2368),
-            Color(0xFF6B3A8A),
-          ],
+          colors: theme.backgroundGradient,
         ),
       ),
       child: LayoutBuilder(
@@ -1023,9 +1069,16 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                   width: cardWidth,
                   padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 34),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F081A).withOpacity(0.48),
+                    color: theme.cardBackground,
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: Colors.white.withOpacity(0.18), width: 1.5),
+                    border: Border.all(color: theme.cardBorder, width: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: theme.cardShadow,
+                        blurRadius: 36,
+                        offset: const Offset(0, 14),
+                      ),
+                    ],
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1033,11 +1086,11 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                       Text(
                         hospitalName,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 1.5,
-                          color: Color(0xFFD8B4FE),
+                          color: theme.hospitalColor,
                         ),
                       ),
                       if (subBrand.isNotEmpty) ...[
@@ -1045,10 +1098,10 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                         Text(
                           subBrand,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: Color(0xFFC4B5FD),
+                            fontWeight: FontWeight.w600,
+                            color: theme.subBrandColor,
                           ),
                         ),
                       ],
@@ -1056,23 +1109,23 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFC084FC).withOpacity(0.2),
+                          color: theme.pillBackground,
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: const Color(0xFFC084FC).withOpacity(0.4)),
+                          border: Border.all(color: theme.pillBorder),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.schedule_rounded, size: 20, color: Color(0xFFE9D5FF)),
+                            Icon(theme.statusIcon, size: 20, color: theme.iconColor),
                             const SizedBox(width: 8),
                             Flexible(
                               child: Text(
                                 badgeText,
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFFE9D5FF),
+                                  color: theme.pillText,
                                 ),
                               ),
                             ),
@@ -1083,10 +1136,10 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                       Text(
                         eval.title,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 38,
                           fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                          color: theme.titleColor,
                           height: 1.2,
                         ),
                       ),
@@ -1094,10 +1147,10 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                       Text(
                         eval.message,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 24,
                           fontWeight: FontWeight.w500,
-                          color: Color(0xFFF3E8FF),
+                          color: theme.messageColor,
                           height: 1.5,
                         ),
                       ),
@@ -1106,30 +1159,30 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.1),
+                            color: theme.timingBoxBackground,
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: Colors.white.withOpacity(0.22)),
+                            border: Border.all(color: theme.timingBoxBorder),
                           ),
                           child: Column(
                             children: [
-                              const Text(
+                              Text(
                                 'REGULAR VISITING HOURS',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w700,
                                   letterSpacing: 1.1,
-                                  color: Color(0xFFD8B4FE),
+                                  color: theme.timingLabelColor,
                                 ),
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 eval.timing,
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 20,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                                  color: theme.timingValueColor,
                                 ),
                               ),
                             ],
@@ -1143,16 +1196,16 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                           padding: const EdgeInsets.only(top: 16),
                           decoration: BoxDecoration(
                             border: Border(
-                              top: BorderSide(color: Colors.white.withOpacity(0.16)),
+                              top: BorderSide(color: theme.footerBorder),
                             ),
                           ),
                           child: Text(
                             'Next Visit: ${eval.next}',
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 17,
                               fontWeight: FontWeight.w600,
-                              color: Color(0xFFD8B4FE),
+                              color: theme.footerTextColor,
                             ),
                           ),
                         ),

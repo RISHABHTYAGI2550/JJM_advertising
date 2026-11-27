@@ -1,4 +1,4 @@
-import { DoctorScheduleEvaluation, VisitingSlot } from '../types';
+import { DoctorScheduleEvaluation, DoctorScheduleStatus, PlaylistItem, VisitingSlot } from '../types';
 
 export const DEFAULT_VISITING_DAYS: number[] = [1, 2, 3, 4, 5, 6];
 export const DEFAULT_VISITING_SLOTS: VisitingSlot[] = [{ start: '09:00', end: '14:00' }];
@@ -22,6 +22,7 @@ const WEEKDAY_MAP: Record<string, number> = {
 };
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAY_SHORTS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export interface DepartmentScheduleInput {
@@ -345,7 +346,8 @@ export function evaluateDoctorSchedule(
   const regularTiming = formatTimingList(sortedSlots);
 
   const kolkataNow = getKolkataTimeParts(now);
-  const next = computeNextVisit(visitingDays, sortedSlots, kolkataNow);
+  const leaveWindow = getActiveOrScheduledLeaveWindow(dept, kolkataNow.dateStr);
+  const next = computeNextVisit(visitingDays, sortedSlots, kolkataNow, leaveWindow);
 
   const fromLabel = formatLeaveDateLabel(dept?.leaveFrom, true);
   const tillLabel = formatLeaveDateLabel(dept?.leaveTill, true);
@@ -417,16 +419,51 @@ export function evaluateDoctorSchedule(
   };
 }
 
+function getActiveOrScheduledLeaveWindow(
+  dept: Pick<DepartmentScheduleInput, 'leaveEnabled' | 'leaveFrom' | 'leaveTill'> | null | undefined,
+  todayIst: string
+): { from: string; till: string } | null {
+  if (!dept?.leaveEnabled || !isValidYyyyMmDd(dept.leaveFrom) || !isValidYyyyMmDd(dept.leaveTill)) {
+    return null;
+  }
+  const from = dept.leaveFrom.trim();
+  const till = dept.leaveTill.trim();
+  if (till < from || till < todayIst) {
+    return null;
+  }
+  return { from, till };
+}
+
+function isDateCoveredByLeave(dateStr: string, leaveWindow: { from: string; till: string } | null): boolean {
+  return leaveWindow !== null && dateStr >= leaveWindow.from && dateStr <= leaveWindow.till;
+}
+
+function addDaysToYyyyMmDd(dateStr: string, offsetDays: number): { dateStr: string; weekday: number; month: number; day: number } {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  const yy = dt.getUTCFullYear();
+  const mm = dt.getUTCMonth() + 1;
+  const dd = dt.getUTCDate();
+  return {
+    dateStr: `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
+    weekday: dt.getUTCDay(),
+    month: mm,
+    day: dd,
+  };
+}
+
 function computeNextVisit(
   visitingDays: number[],
   sortedSlots: VisitingSlot[],
-  kolkataNow: { weekday: number; minutes: number }
+  kolkataNow: { dateStr: string; weekday: number; minutes: number },
+  leaveWindow: { from: string; till: string } | null = null
 ): string {
   if (visitingDays.length === 0 || sortedSlots.length === 0) {
     return 'Not scheduled';
   }
 
-  if (visitingDays.includes(kolkataNow.weekday)) {
+  const todayOnLeave = isDateCoveredByLeave(kolkataNow.dateStr, leaveWindow);
+  if (!todayOnLeave && visitingDays.includes(kolkataNow.weekday)) {
     const upcomingToday = sortedSlots.find((s) => (parseTimeToMinutes(s.start) ?? 0) > kolkataNow.minutes);
     if (upcomingToday) {
       return `Today, ${formatTime12Hour(upcomingToday.start)}`;
@@ -434,13 +471,130 @@ function computeNextVisit(
   }
 
   const firstSlot = sortedSlots[0];
-  for (let offset = 1; offset <= 7; offset++) {
-    const candidateDay = (kolkataNow.weekday + offset) % 7;
-    if (visitingDays.includes(candidateDay)) {
-      const dayLabel = offset === 1 ? 'Tomorrow' : DAY_NAMES[candidateDay];
-      return `${dayLabel}, ${formatTime12Hour(firstSlot.start)}`;
+  let skippedAnyLeaveDay = todayOnLeave;
+  for (let offset = 1; offset <= 400; offset++) {
+    const candidate = addDaysToYyyyMmDd(kolkataNow.dateStr, offset);
+    if (isDateCoveredByLeave(candidate.dateStr, leaveWindow)) {
+      skippedAnyLeaveDay = true;
+      continue;
+    }
+    if (visitingDays.includes(candidate.weekday)) {
+      const timeLabel = formatTime12Hour(firstSlot.start);
+      if (offset === 1) {
+        return `Tomorrow, ${timeLabel}`;
+      }
+      if (offset <= 6 || (offset === 7 && !skippedAnyLeaveDay)) {
+        return `${DAY_NAMES[candidate.weekday]}, ${timeLabel}`;
+      }
+      const monthLabel = MONTH_NAMES[candidate.month - 1] || '';
+      return `${DAY_SHORTS[candidate.weekday]}, ${String(candidate.day).padStart(2, '0')} ${monthLabel}, ${timeLabel}`;
     }
   }
 
   return 'Not scheduled';
+}
+
+export interface EffectivePlaylistItem extends Omit<PlaylistItem, 'type'> {
+  type: 'queue' | 'notice' | 'image' | 'video' | 'announcement';
+}
+
+function createNoticeItem(duration: number, order: number, seed: string): EffectivePlaylistItem {
+  return {
+    id: `notice-${seed}-${order}`,
+    type: 'notice',
+    title: 'Doctor Availability Notice',
+    duration: duration > 0 ? duration : 20,
+    order,
+    muted: true,
+  };
+}
+
+/**
+ * Builds the player's effective playlist from resolved config items and locally evaluated doctor status.
+ * Ensures queue pages are replaced with notice items while unavailable, every ad is followed by
+ * exactly one notice (20s fallback when missing), and no two notice items sit next to each other
+ * (including across the loop wrap boundary).
+ */
+export function buildEffectivePlaylist(
+  rawItems: ReadonlyArray<PlaylistItem | EffectivePlaylistItem> | null | undefined,
+  doctorStatus: DoctorScheduleStatus,
+  isPaused = false,
+  defaultNoticeDuration = 20
+): EffectivePlaylistItem[] {
+  const items = Array.isArray(rawItems) ? rawItems : [];
+  const fallbackDur = defaultNoticeDuration > 0 ? defaultNoticeDuration : 20;
+
+  if (doctorStatus === 'AVAILABLE') {
+    if (isPaused) {
+      return [
+        {
+          id: 'queue-paused-1',
+          type: 'queue',
+          title: 'Doctor Live Token Queue',
+          duration: 30,
+          order: 1,
+        },
+      ];
+    }
+    if (items.length === 0) {
+      return [
+        {
+          id: 'queue-fallback-1',
+          type: 'queue',
+          title: 'Doctor Live Token Queue',
+          duration: fallbackDur,
+          order: 1,
+        },
+      ];
+    }
+    return items.map((item, idx) => ({
+      ...item,
+      duration: item.duration > 0 ? item.duration : fallbackDur,
+      order: idx + 1,
+    })) as EffectivePlaylistItem[];
+  }
+
+  if (isPaused || items.length === 0) {
+    return [createNoticeItem(fallbackDur, 1, 'continuous')];
+  }
+
+  const result: EffectivePlaylistItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.type === 'queue' || item.type === 'notice') {
+      const dur = item.duration > 0 ? item.duration : fallbackDur;
+      if (result.length === 0 || result[result.length - 1].type !== 'notice') {
+        result.push(createNoticeItem(dur, result.length + 1, String(i)));
+      }
+    } else {
+      result.push({
+        ...item,
+        duration: item.duration > 0 ? item.duration : fallbackDur,
+        order: result.length + 1,
+      });
+      const next = items[i + 1];
+      if (!next || (next.type !== 'queue' && next.type !== 'notice')) {
+        result.push(createNoticeItem(fallbackDur, result.length + 1, `after-${i}`));
+      }
+    }
+  }
+
+  // Prevent adjacent notice items across the loop wrap boundary
+  if (result.length > 1 && result[0].type === 'notice' && result[result.length - 1].type === 'notice') {
+    result.pop();
+  }
+
+  const hasAds = result.some((it) => it.type !== 'notice');
+  if (!hasAds) {
+    const dur = result[0]?.duration > 0 ? result[0].duration : fallbackDur;
+    return [createNoticeItem(dur, 1, 'only')];
+  }
+
+  return result.map((it, idx) => ({ ...it, order: idx + 1 }));
+}
+
+export function resolvePlaylistIndexOnReset(currentIndex: number, nextLength: number): number {
+  if (nextLength <= 0) return 0;
+  if (currentIndex < 0 || currentIndex >= nextLength) return 0;
+  return currentIndex;
 }

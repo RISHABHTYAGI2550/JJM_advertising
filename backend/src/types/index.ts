@@ -66,10 +66,19 @@ export interface DoctorDisplaySettings extends DoctorScheduleEvaluation {
   leaveTimingText: string;
 }
 
+export interface Floor {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  departmentCount?: number;
+}
+
 export interface Department {
   id: string;
   name: string;
   code: string;
+  floorId: string | null;
   floor: string;
   doctorName: string;
   description: string;

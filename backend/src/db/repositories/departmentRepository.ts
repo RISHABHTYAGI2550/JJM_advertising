@@ -26,7 +26,8 @@ export class DepartmentRepository {
       id: r.id,
       name: r.name,
       code: r.code,
-      floor: r.floor,
+      floorId: r.floor_id || null,
+      floor: r.floor_id ? (r.floor_name || r.floor || 'Unassigned') : 'Unassigned',
       doctorName: r.doctor_name || '',
       description: r.description || '',
       defaultQueueUrl: r.default_queue_url,
@@ -49,17 +50,38 @@ export class DepartmentRepository {
   }
 
   public getAll(): Department[] {
-    const rows = sqlite.prepare('SELECT * FROM departments ORDER BY name ASC').all() as any[];
+    const rows = sqlite
+      .prepare(`
+        SELECT d.*, f.name AS floor_name
+        FROM departments d
+        LEFT JOIN floors f ON d.floor_id = f.id
+        ORDER BY d.name ASC
+      `)
+      .all() as any[];
     return rows.map((r) => this.mapRow(r));
   }
 
   public getById(id: string): Department | undefined {
-    const r = sqlite.prepare('SELECT * FROM departments WHERE id = ?').get(id) as any;
+    const r = sqlite
+      .prepare(`
+        SELECT d.*, f.name AS floor_name
+        FROM departments d
+        LEFT JOIN floors f ON d.floor_id = f.id
+        WHERE d.id = ?
+      `)
+      .get(id) as any;
     return r ? this.mapRow(r) : undefined;
   }
 
   public getByCode(code: string): Department | undefined {
-    const r = sqlite.prepare('SELECT * FROM departments WHERE UPPER(code) = UPPER(?)').get(code.trim()) as any;
+    const r = sqlite
+      .prepare(`
+        SELECT d.*, f.name AS floor_name
+        FROM departments d
+        LEFT JOIN floors f ON d.floor_id = f.id
+        WHERE UPPER(d.code) = UPPER(?)
+      `)
+      .get(code.trim()) as any;
     return r ? this.mapRow(r) : undefined;
   }
 
@@ -68,6 +90,7 @@ export class DepartmentRepository {
       Department,
       | 'id'
       | 'createdAt'
+      | 'floorId'
       | 'doctorName'
       | 'scheduleEnabled'
       | 'visitingDays'
@@ -83,6 +106,7 @@ export class DepartmentRepository {
       | 'leaveTimingText'
     > & {
       id?: string;
+      floorId?: string | null;
       doctorName?: string;
       scheduleEnabled?: boolean;
       visitingDays?: number[];
@@ -108,20 +132,23 @@ export class DepartmentRepository {
     const offHoursMessage = (dept.offHoursMessage ?? DEFAULT_OFF_HOURS_MESSAGE).trim() || DEFAULT_OFF_HOURS_MESSAGE;
     const leaveTitle = (dept.leaveTitle ?? DEFAULT_LEAVE_TITLE).trim() || DEFAULT_LEAVE_TITLE;
     const leaveMessage = (dept.leaveMessage ?? DEFAULT_LEAVE_MESSAGE).trim() || DEFAULT_LEAVE_MESSAGE;
+    const floorId = dept.floorId || null;
+    const floorText = floorId ? (dept.floor || 'Unassigned').trim() || 'Unassigned' : 'Unassigned';
 
     sqlite.prepare(`
       INSERT INTO departments (
-        id, name, code, floor, doctor_name, description, default_queue_url, default_playlist_id,
+        id, name, code, floor_id, floor, doctor_name, description, default_queue_url, default_playlist_id,
         schedule_enabled, visiting_days, visiting_slots, off_hours_title, off_hours_message,
         leave_enabled, leave_from, leave_till, leave_title, leave_message, leave_show_timing, leave_timing_text,
         status, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       dept.name.trim(),
       normalizedCode,
-      dept.floor.trim(),
+      floorId,
+      floorText,
       (dept.doctorName || '').trim(),
       (dept.description || '').trim(),
       dept.defaultQueueUrl.trim(),
@@ -150,9 +177,12 @@ export class DepartmentRepository {
     if (!current) return null;
 
     const updated = { ...current, ...updates };
+    const nextFloorId = updated.floorId ?? null;
+    const nextFloorText = nextFloorId ? (updated.floor || 'Unassigned').trim() || 'Unassigned' : 'Unassigned';
+
     sqlite.prepare(`
       UPDATE departments
-      SET name = ?, code = ?, floor = ?, doctor_name = ?, description = ?,
+      SET name = ?, code = ?, floor_id = ?, floor = ?, doctor_name = ?, description = ?,
           default_queue_url = ?, default_playlist_id = ?,
           schedule_enabled = ?, visiting_days = ?, visiting_slots = ?,
           off_hours_title = ?, off_hours_message = ?,
@@ -163,7 +193,8 @@ export class DepartmentRepository {
     `).run(
       updated.name.trim(),
       updated.code.trim().toUpperCase(),
-      updated.floor.trim(),
+      nextFloorId,
+      nextFloorText,
       (updated.doctorName || '').trim(),
       (updated.description || '').trim(),
       updated.defaultQueueUrl.trim(),

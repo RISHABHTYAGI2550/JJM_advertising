@@ -16,8 +16,11 @@ import {
 } from 'lucide-react';
 import { api, getActiveBackendUrl } from '../services/api';
 import { AppSettings } from '../types';
+import { SettingsTabId } from '../utils/adminRoutes';
 
 interface SettingsPageProps {
+  activeTab?: SettingsTabId;
+  onTabChange?: (tab: SettingsTabId) => void;
   onSettingsUpdated?: () => void;
 }
 
@@ -25,10 +28,23 @@ const getApiError = (err: any, fallback: string): string => {
   return err?.response?.data?.message || err?.message || fallback;
 };
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ onSettingsUpdated }) => {
-  const [activeTab, setActiveTab] = useState<
-    'general' | 'hospital' | 'tv' | 'queue' | 'network' | 'notifications' | 'users' | 'security'
-  >('general');
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  activeTab: controlledTab,
+  onTabChange,
+  onSettingsUpdated,
+}) => {
+  const [internalTab, setInternalTab] = useState<SettingsTabId>('general');
+  const activeTab = controlledTab ?? internalTab;
+
+  const handleTabSelect = (tab: SettingsTabId) => {
+    setSaveError(null);
+    setSavedFeedback(null);
+    if (onTabChange) {
+      onTabChange(tab);
+    } else {
+      setInternalTab(tab);
+    }
+  };
 
   // Persisted settings state
   const [hospitalName, setHospitalName] = useState('JJM Hospital');
@@ -327,11 +343,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSettingsUpdated })
               return (
                 <button
                   key={item.id}
-                  onClick={() => {
-                    setActiveTab(item.id as any);
-                    setSaveError(null);
-                    setSavedFeedback(null);
-                  }}
+                  onClick={() => handleTabSelect(item.id as SettingsTabId)}
                   style={{
                     display: 'flex',
                     alignItems: 'center',

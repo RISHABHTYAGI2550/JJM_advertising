@@ -116,7 +116,13 @@ flutter run -d chrome
    cd Admin_Website
    npm run build
    ```
-2. Serve `/dist` via Nginx or host on Vercel / Netlify / Cloudflare Pages.
+2. Serve `/dist` via Nginx or host on Vercel / Render / Netlify / Cloudflare Pages.
+   - **Vercel**: Already configured in `Admin_Website/vercel.json` (`/(.*) -> /index.html` rewrite).
+   - **Render Static Site**: In Render Dashboard → **Redirects/Rewrites**, add rule:
+     - **Source**: `/*`
+     - **Destination**: `/index.html`
+     - **Action**: `Rewrite`
+     *(Required so direct opens and browser refreshes on nested routes like `/settings/security`, `/campaigns/paused`, `/floor-overview/floors`, or `/display/<screenId>` serve `index.html` without HTTP 404.)*
 
 ### Building TV Player APK for Android TV
 ```bash

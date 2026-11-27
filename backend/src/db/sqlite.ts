@@ -44,11 +44,22 @@ export function initDatabaseSchema() {
       created_at INTEGER NOT NULL
     );
 
+    -- Floors
+    CREATE TABLE IF NOT EXISTS floors (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      sort_order INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_floors_name_nocase ON floors(name COLLATE NOCASE);
+
     -- Departments
     CREATE TABLE IF NOT EXISTS departments (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       code TEXT NOT NULL UNIQUE,
+      floor_id TEXT REFERENCES floors(id),
       floor TEXT NOT NULL,
       doctor_name TEXT NOT NULL DEFAULT '',
       description TEXT,
@@ -303,6 +314,7 @@ export function initDatabaseSchema() {
       ],
       ['leave_show_timing', 'ALTER TABLE departments ADD COLUMN leave_show_timing INTEGER NOT NULL DEFAULT 1;'],
       ['leave_timing_text', "ALTER TABLE departments ADD COLUMN leave_timing_text TEXT NOT NULL DEFAULT '';"],
+      ['floor_id', 'ALTER TABLE departments ADD COLUMN floor_id TEXT REFERENCES floors(id);'],
     ];
     for (const [colName, sql] of deptAlterStatements) {
       if (!existingDeptCols.has(colName)) {
@@ -391,6 +403,105 @@ export function initDatabaseSchema() {
     }
   } catch (e: any) {
     console.error('Error seeding departments:', e.message);
+  }
+
+  // One-time, idempotent migration: promote distinct department floor text values to floors table
+  // and link departments.floor_id (empty or "Unknown Floor" -> NULL / "Unassigned").
+  // Deleted floors never reappear on future restarts because MIGRATE_FLOORS_V1 is recorded once.
+  try {
+    const floorMigrateDone = sqlite
+      .prepare("SELECT 1 FROM schema_migrations WHERE id = 'MIGRATE_FLOORS_V1'")
+      .get();
+    if (!floorMigrateDone) {
+      const migrateTx = sqlite.transaction(() => {
+        const existingDepts = sqlite
+          .prepare('SELECT id, floor, floor_id FROM departments ORDER BY created_at ASC, name ASC')
+          .all() as Array<{ id: string; floor: string | null; floor_id: string | null }>;
+
+        const existingFloors = sqlite
+          .prepare('SELECT id, name, sort_order FROM floors ORDER BY sort_order ASC, created_at ASC')
+          .all() as Array<{ id: string; name: string; sort_order: number }>;
+
+        const floorByLower = new Map<string, { id: string; name: string }>();
+        let nextSortOrder = 0;
+        for (const fl of existingFloors) {
+          floorByLower.set(fl.name.replace(/\s+/g, ' ').trim().toLowerCase(), {
+            id: fl.id,
+            name: fl.name,
+          });
+          if (fl.sort_order >= nextSortOrder) {
+            nextSortOrder = fl.sort_order + 1;
+          }
+        }
+
+        const normalizeText = (raw: string | null): string =>
+          (raw || '').replace(/\s+/g, ' ').trim();
+
+        const floorSortRank = (name: string): [number, number, string] => {
+          const lower = name.toLowerCase();
+          if (lower.includes('basement')) return [0, 0, lower];
+          if (lower.includes('lower ground')) return [0, 1, lower];
+          if (lower.includes('ground')) return [1, 0, lower];
+          const numMatch = lower.match(/\b(\d+)\s*(?:st|nd|rd|th)?\b/);
+          if (numMatch) return [2, Number(numMatch[1]), lower];
+          return [3, 0, lower];
+        };
+
+        // Collect all distinct non-unassigned floor names first so initial sort order is natural
+        const pendingNamesByLower = new Map<string, string>();
+        for (const dept of existingDepts) {
+          const clean = normalizeText(dept.floor);
+          const lower = clean.toLowerCase();
+          if (!clean || lower === 'unknown floor' || lower === 'unassigned') continue;
+          if (!floorByLower.has(lower) && !pendingNamesByLower.has(lower)) {
+            pendingNamesByLower.set(lower, clean);
+          }
+        }
+
+        const sortedNewFloors = Array.from(pendingNamesByLower.entries()).sort((a, b) => {
+          const ra = floorSortRank(a[1]);
+          const rb = floorSortRank(b[1]);
+          if (ra[0] !== rb[0]) return ra[0] - rb[0];
+          if (ra[1] !== rb[1]) return ra[1] - rb[1];
+          return ra[2].localeCompare(rb[2]);
+        });
+
+        const insertFloor = sqlite.prepare(
+          'INSERT INTO floors (id, name, sort_order, created_at) VALUES (?, ?, ?, ?)'
+        );
+        const nowIso = new Date().toISOString();
+        for (const [lower, displayName] of sortedNewFloors) {
+          const id = `FLR-${(require('crypto').randomUUID ? require('crypto').randomUUID() : Math.random().toString(36).substring(2, 10)).slice(0, 8).toUpperCase()}`;
+          insertFloor.run(id, displayName, nextSortOrder++, nowIso);
+          floorByLower.set(lower, { id, name: displayName });
+        }
+
+        const updateDeptFloor = sqlite.prepare(
+          'UPDATE departments SET floor_id = ?, floor = ? WHERE id = ?'
+        );
+        for (const dept of existingDepts) {
+          const clean = normalizeText(dept.floor);
+          const lower = clean.toLowerCase();
+          if (!clean || lower === 'unknown floor' || lower === 'unassigned') {
+            updateDeptFloor.run(null, 'Unassigned', dept.id);
+          } else {
+            const matched = floorByLower.get(lower);
+            if (matched) {
+              updateDeptFloor.run(matched.id, matched.name, dept.id);
+            } else {
+              updateDeptFloor.run(null, 'Unassigned', dept.id);
+            }
+          }
+        }
+
+        sqlite
+          .prepare("INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES ('MIGRATE_FLOORS_V1', ?)")
+          .run(new Date().toISOString());
+      });
+      migrateTx();
+    }
+  } catch (e: any) {
+    console.error('Error migrating floors:', e.message);
   }
 }
 

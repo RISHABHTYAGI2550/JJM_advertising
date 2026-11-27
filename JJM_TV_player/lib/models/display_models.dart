@@ -1,6 +1,6 @@
 class PlaylistItem {
   final String id;
-  final String type; // 'queue', 'image', 'video', 'announcement'
+  final String type; // 'queue', 'notice', 'image', 'video', 'announcement'
   final String? mediaId;
   final String? mediaUrl;
   final String title;

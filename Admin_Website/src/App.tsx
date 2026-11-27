@@ -18,9 +18,18 @@ import { PublicDisplayView } from './pages/PublicDisplayView';
 import { PairScreenModal } from './components/PairScreenModal';
 import { ScreenDetailModal } from './components/ScreenDetailModal';
 import { OneClickGlobalModal } from './components/OneClickGlobalModal';
-import { Screen, Department, MediaItem, Playlist, Campaign, AuditLog, AppSettings } from './types';
+import { Screen, Department, Floor, MediaItem, Playlist, Campaign, AuditLog, AppSettings } from './types';
 import { api, clearAdminToken, getAdminToken } from './services/api';
 import { getSocket, disconnectSocket } from './services/socket';
+import {
+  AdminPageId,
+  CampaignTabId,
+  FloorOverviewTabId,
+  ParsedAdminRoute,
+  SettingsTabId,
+  buildAdminPath,
+  parseAdminLocation,
+} from './utils/adminRoutes';
 
 export const App: React.FC = () => {
   // Public Display Screen Route Check (e.g. /display/SCR-DOC038 or ?display=SCR-DOC038)
@@ -44,9 +53,50 @@ export const App: React.FC = () => {
     }
   });
 
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [route, setRoute] = useState<ParsedAdminRoute>(() =>
+    typeof window !== 'undefined' ? parseAdminLocation(window.location.pathname) : parseAdminLocation('/dashboard')
+  );
+  const activeTab = route.page;
+
+  const navigateTo = useCallback(
+    (page: AdminPageId, subTab?: string | null, options?: { replace?: boolean }) => {
+      const nextPath = buildAdminPath(page, subTab);
+      const parsed = parseAdminLocation(nextPath);
+      setRoute(parsed);
+      if (typeof window !== 'undefined' && window.location.pathname !== parsed.canonicalPath) {
+        if (options?.replace) {
+          window.history.replaceState(null, '', parsed.canonicalPath);
+        } else {
+          window.history.pushState(null, '', parsed.canonicalPath);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (displayScreenId) return;
+    const handlePopState = () => {
+      setRoute(parseAdminLocation(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [displayScreenId]);
+
+  useEffect(() => {
+    if (displayScreenId || !isAuthenticated) return;
+    if (
+      route.isUnknownPath ||
+      route.isUnknownSubTab ||
+      window.location.pathname === '/' ||
+      window.location.pathname !== route.canonicalPath
+    ) {
+      window.history.replaceState(null, '', route.canonicalPath);
+    }
+  }, [displayScreenId, isAuthenticated, route]);
   const [screens, setScreens] = useState<Screen[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [floors, setFloors] = useState<Floor[]>([]);
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -75,9 +125,10 @@ export const App: React.FC = () => {
   // Fetch all initial data
   const fetchData = async () => {
     try {
-      const [screensRes, deptsRes, mediaRes, plRes, campRes, auditRes, emRes, settingsRes] = await Promise.all([
+      const [screensRes, deptsRes, floorsRes, mediaRes, plRes, campRes, auditRes, emRes, settingsRes] = await Promise.all([
         api.get('/screens'),
         api.get('/departments'),
+        api.get('/floors').catch(() => ({ data: { success: false } })),
         api.get('/media'),
         api.get('/playlists'),
         api.get('/campaigns'),
@@ -88,6 +139,7 @@ export const App: React.FC = () => {
 
       if (screensRes.data.success) setScreens(screensRes.data.screens);
       if (deptsRes.data.success) setDepartments(deptsRes.data.departments);
+      if (floorsRes.data?.success) setFloors(floorsRes.data.floors);
       if (mediaRes.data.success) setMedia(mediaRes.data.media);
       if (plRes.data.success) setPlaylists(plRes.data.playlists);
       if (campRes.data.success) setCampaigns(campRes.data.campaigns);
@@ -125,6 +177,8 @@ export const App: React.FC = () => {
     };
 
     socket.on('screens:changed', debouncedFetch);
+    socket.on('floors:changed', fetchData);
+    socket.on('departments:changed', fetchData);
 
     socket.on('screen:status_change', ({ screenId, status, healthStatus }) => {
       setScreens((prev) =>
@@ -156,6 +210,8 @@ export const App: React.FC = () => {
     return () => {
       window.removeEventListener('jjm:auth:expired', handleAuthExpired);
       socket.off('screens:changed', debouncedFetch);
+      socket.off('floors:changed', fetchData);
+      socket.off('departments:changed', fetchData);
       socket.off('screen:status_change');
       socket.off('screen:heartbeat_received');
       socket.off('emergency:broadcast');
@@ -244,7 +300,7 @@ export const App: React.FC = () => {
       <Sidebar
         activeTab={activeTab}
         setActiveTab={(tab) => {
-          setActiveTab(tab);
+          navigateTo(tab as AdminPageId);
           setIsMobileOpen(false);
         }}
         onlineScreensCount={onlineScreensCount}
@@ -280,7 +336,7 @@ export const App: React.FC = () => {
               onSelectScreen={(s) => setSelectedScreen(s)}
               onOpenPairModal={() => setIsPairModalOpen(true)}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
-              onNavigateToLiveFeeds={() => setActiveTab('live-feeds')}
+              onNavigateToLiveFeeds={() => navigateTo('live-feeds')}
               onRefresh={fetchData}
             />
           )}
@@ -296,6 +352,9 @@ export const App: React.FC = () => {
               campaigns={campaigns}
               playlists={playlists}
               media={media}
+              hospitalName={appSettings?.hospitalName}
+              hospitalBranch={appSettings?.hospitalBranch}
+              supportPhone={appSettings?.supportPhone}
               onRefresh={fetchData}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
               onSelectScreen={(s) => setSelectedScreen(s)}
@@ -303,7 +362,14 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'floor-overview' && (
-            <FloorOverview screens={screens} departments={departments} />
+            <FloorOverview
+              screens={screens}
+              departments={departments}
+              floors={floors}
+              onRefresh={fetchData}
+              activeTab={(route.subTab as FloorOverviewTabId) || 'overview'}
+              onTabChange={(subTab) => navigateTo('floor-overview', subTab)}
+            />
           )}
 
           {activeTab === 'screens' && (
@@ -323,9 +389,11 @@ export const App: React.FC = () => {
           {activeTab === 'departments' && (
             <DepartmentsPage
               departments={departments}
+              floors={floors}
               screens={screens}
               playlists={playlists}
               onRefresh={fetchData}
+              onNavigateToManageFloors={() => navigateTo('floor-overview', 'floors')}
             />
           )}
 
@@ -349,6 +417,8 @@ export const App: React.FC = () => {
               screens={screens}
               playlists={playlists}
               defaultAdDuration={appSettings?.defaultAdDuration}
+              activeTab={(route.subTab as CampaignTabId) || 'active'}
+              onTabChange={(subTab) => navigateTo('campaigns', subTab)}
               onOpenGlobalModal={() => setIsGlobalModalOpen(true)}
               onRefresh={fetchData}
             />
@@ -356,7 +426,13 @@ export const App: React.FC = () => {
 
           {activeTab === 'audit' && <AuditLogsPage logs={auditLogs} />}
 
-          {activeTab === 'settings' && <SettingsPage onSettingsUpdated={fetchData} />}
+          {activeTab === 'settings' && (
+            <SettingsPage
+              activeTab={(route.subTab as SettingsTabId) || 'general'}
+              onTabChange={(subTab) => navigateTo('settings', subTab)}
+              onSettingsUpdated={fetchData}
+            />
+          )}
         </main>
       </div>
 

@@ -66,10 +66,19 @@ export interface DoctorDisplaySettings extends DoctorScheduleEvaluation {
   leaveTimingText: string;
 }
 
+export interface Floor {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  departmentCount?: number;
+}
+
 export interface Department {
   id: string;
   name: string;
   code: string;
+  floorId?: string | null;
   floor: string;
   doctorName: string;
   description: string;
@@ -161,12 +170,13 @@ export interface MediaItem {
 
 export interface PlaylistItem {
   id: string;
-  type: 'queue' | 'image' | 'video' | 'announcement';
+  type: 'queue' | 'notice' | 'image' | 'video' | 'announcement';
   mediaId?: string;
   mediaUrl?: string;
   title: string;
   duration: number;
   order: number;
+  muted?: boolean;
 }
 
 export interface Playlist {

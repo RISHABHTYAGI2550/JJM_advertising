@@ -1,0 +1,138 @@
+export const ADMIN_PAGE_IDS = [
+  'dashboard',
+  'floor-overview',
+  'emergency',
+  'screens',
+  'live-feeds',
+  'reconciliation',
+  'departments',
+  'media',
+  'playlists',
+  'campaigns',
+  'audit',
+  'settings',
+] as const;
+
+export type AdminPageId = (typeof ADMIN_PAGE_IDS)[number];
+
+export const SETTINGS_TABS = [
+  'general',
+  'hospital',
+  'tv',
+  'queue',
+  'network',
+  'notifications',
+  'users',
+  'security',
+] as const;
+export type SettingsTabId = (typeof SETTINGS_TABS)[number];
+
+export const CAMPAIGN_TABS = ['active', 'scheduled', 'paused', 'expired'] as const;
+export type CampaignTabId = (typeof CAMPAIGN_TABS)[number];
+
+export const FLOOR_OVERVIEW_TABS = ['overview', 'floors', 'departments'] as const;
+export type FloorOverviewTabId = (typeof FLOOR_OVERVIEW_TABS)[number];
+
+const PAGE_TAB_CONFIG: Partial<Record<AdminPageId, readonly string[]>> = {
+  settings: SETTINGS_TABS,
+  campaigns: CAMPAIGN_TABS,
+  'floor-overview': FLOOR_OVERVIEW_TABS,
+};
+
+export interface ParsedAdminRoute {
+  page: AdminPageId;
+  subTab: string | null;
+  canonicalPath: string;
+  isUnknownPath: boolean;
+  isUnknownSubTab: boolean;
+}
+
+export function getDefaultSubTab(page: AdminPageId): string | null {
+  const tabs = PAGE_TAB_CONFIG[page];
+  return tabs ? tabs[0] : null;
+}
+
+export function buildAdminPath(page: AdminPageId, subTab?: string | null): string {
+  const tabs = PAGE_TAB_CONFIG[page];
+  if (!tabs) {
+    return `/${page}`;
+  }
+  const resolvedTab = subTab && tabs.includes(subTab) ? subTab : tabs[0];
+  return `/${page}/${resolvedTab}`;
+}
+
+export function parseAdminLocation(pathname: string): ParsedAdminRoute {
+  const cleaned = pathname.replace(/\/+$/, '') || '/';
+  if (cleaned === '/') {
+    return {
+      page: 'dashboard',
+      subTab: null,
+      canonicalPath: '/dashboard',
+      isUnknownPath: false,
+      isUnknownSubTab: false,
+    };
+  }
+
+  const segments = cleaned.split('/').filter(Boolean);
+  const rawPage = segments[0] as AdminPageId;
+  if (!ADMIN_PAGE_IDS.includes(rawPage)) {
+    return {
+      page: 'dashboard',
+      subTab: null,
+      canonicalPath: '/dashboard',
+      isUnknownPath: true,
+      isUnknownSubTab: false,
+    };
+  }
+
+  const tabs = PAGE_TAB_CONFIG[rawPage];
+  if (!tabs) {
+    if (segments.length > 1) {
+      return {
+        page: 'dashboard',
+        subTab: null,
+        canonicalPath: '/dashboard',
+        isUnknownPath: true,
+        isUnknownSubTab: false,
+      };
+    }
+    return {
+      page: rawPage,
+      subTab: null,
+      canonicalPath: `/${rawPage}`,
+      isUnknownPath: false,
+      isUnknownSubTab: false,
+    };
+  }
+
+  if (segments.length === 1) {
+    const firstTab = tabs[0];
+    return {
+      page: rawPage,
+      subTab: firstTab,
+      canonicalPath: `/${rawPage}/${firstTab}`,
+      isUnknownPath: false,
+      isUnknownSubTab: false,
+    };
+  }
+
+  const rawSub = segments[1];
+  if (segments.length === 2 && tabs.includes(rawSub)) {
+    return {
+      page: rawPage,
+      subTab: rawSub,
+      canonicalPath: `/${rawPage}/${rawSub}`,
+      isUnknownPath: false,
+      isUnknownSubTab: false,
+    };
+  }
+
+  const firstTab = tabs[0];
+  return {
+    page: rawPage,
+    subTab: firstTab,
+    canonicalPath: `/${rawPage}/${firstTab}`,
+    isUnknownPath: false,
+    isUnknownSubTab: true,
+  };
+}

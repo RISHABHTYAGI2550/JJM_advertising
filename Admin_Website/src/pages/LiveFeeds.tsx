@@ -8,10 +8,13 @@ import {
   Sliders,
   X,
   ExternalLink,
+  Clock,
+  CalendarOff,
 } from 'lucide-react';
-import { Screen, Department, Campaign, Playlist, MediaItem } from '../types';
-import { formatScreenContentLabel } from '../utils/visitingHours';
-import { api, getBackendBaseUrl } from '../services/api';
+import { Screen, Department, Campaign, Playlist, MediaItem, DoctorScheduleEvaluation } from '../types';
+import { evaluateDoctorSchedule, formatScreenContentLabel } from '../utils/visitingHours';
+import { getDoctorNoticeTheme } from '../utils/doctorThemes';
+import { api } from '../services/api';
 
 interface LiveFeedsProps {
   screens: Screen[];
@@ -19,6 +22,9 @@ interface LiveFeedsProps {
   campaigns: Campaign[];
   playlists: Playlist[];
   media: MediaItem[];
+  hospitalName?: string;
+  hospitalBranch?: string;
+  supportPhone?: string;
   onRefresh: () => void;
   onOpenGlobalModal: () => void;
   onSelectScreen: (screen: Screen) => void;
@@ -27,9 +33,9 @@ interface LiveFeedsProps {
 export const LiveFeeds: React.FC<LiveFeedsProps> = ({
   screens,
   departments,
-  campaigns,
-  playlists,
-  media,
+  hospitalName = 'JJM Hospital',
+  hospitalBranch = 'Kashipur, Uttarakhand',
+  supportPhone = '',
   onRefresh,
   onSelectScreen,
 }) => {
@@ -37,6 +43,151 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
   const [gridCols, setGridCols] = useState<number>(3); // 2, 3, or 4 columns
   const [fullscreenFeed, setFullscreenFeed] = useState<Screen | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const nowDate = new Date(nowTick);
+
+  const renderDoctorNoticePreview = (
+    dept: Department | undefined,
+    evalRes: DoctorScheduleEvaluation,
+    compact: boolean
+  ) => {
+    const theme = getDoctorNoticeTheme(evalRes.status);
+    const StatusIcon = theme.iconKind === 'leave' ? CalendarOff : Clock;
+    const showTimingBlock =
+      (evalRes.status === 'OFF_HOURS' || (evalRes.status === 'ON_LEAVE' && evalRes.showTiming)) &&
+      Boolean(evalRes.timing);
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          background: theme.backgroundGradient,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: compact ? '10px' : '24px',
+          boxSizing: 'border-box',
+          color: theme.titleColor,
+          textAlign: 'center',
+          overflow: 'hidden',
+          fontFamily: "'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif",
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            maxWidth: compact ? '100%' : '680px',
+            backgroundColor: theme.cardBackground,
+            border: `1.5px solid ${theme.cardBorder}`,
+            borderRadius: compact ? '10px' : '18px',
+            padding: compact ? '10px 12px' : '24px 28px',
+            boxShadow: theme.cardShadow,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: compact ? '4px' : '10px',
+          }}
+        >
+          <div
+            style={{
+              fontSize: compact ? '9px' : '13px',
+              fontWeight: 700,
+              letterSpacing: '0.08em',
+              textTransform: 'uppercase',
+              color: theme.hospitalColor,
+            }}
+          >
+            {hospitalName}
+            {!compact && hospitalBranch ? ` • ${hospitalBranch}` : ''}
+          </div>
+          {!compact && supportPhone && (
+            <div style={{ fontSize: '11px', color: theme.subBrandColor, fontWeight: 600 }}>Helpline: {supportPhone}</div>
+          )}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: compact ? '4px' : '6px',
+              padding: compact ? '2px 8px' : '4px 12px',
+              borderRadius: '999px',
+              backgroundColor: theme.pillBackground,
+              border: `1px solid ${theme.pillBorder}`,
+              color: theme.pillText,
+              fontSize: compact ? '9px' : '13px',
+              fontWeight: 700,
+            }}
+          >
+            <StatusIcon size={compact ? 10 : 14} color={theme.iconColor} />
+            <span>
+              {dept?.name || 'Department'}
+              {dept?.doctorName ? ` • ${dept.doctorName}` : ''}
+            </span>
+          </div>
+          <div
+            style={{
+              fontSize: compact ? '13px' : '24px',
+              fontWeight: 800,
+              color: theme.titleColor,
+              lineHeight: 1.2,
+            }}
+          >
+            {evalRes.title}
+          </div>
+          <div
+            style={{
+              fontSize: compact ? '10px' : '15px',
+              color: theme.messageColor,
+              lineHeight: 1.4,
+              whiteSpace: 'pre-line',
+              overflow: 'hidden',
+              display: '-webkit-box',
+              WebkitLineClamp: compact ? 2 : 5,
+              WebkitBoxOrient: 'vertical',
+            }}
+          >
+            {evalRes.message}
+          </div>
+          {showTimingBlock && (
+            <div
+              style={{
+                marginTop: compact ? '2px' : '6px',
+                padding: compact ? '3px 8px' : '8px 14px',
+                borderRadius: '8px',
+                backgroundColor: theme.timingBoxBackground,
+                border: `1px solid ${theme.timingBoxBorder}`,
+                fontSize: compact ? '9px' : '13px',
+                fontWeight: 600,
+                color: theme.timingValueColor,
+              }}
+            >
+              {compact ? evalRes.timing : `Regular Visiting Hours: ${evalRes.timing}`}
+            </div>
+          )}
+          {evalRes.status === 'OFF_HOURS' && (
+            <div
+              style={{
+                fontSize: compact ? '9px' : '13px',
+                color: theme.footerTextColor,
+                fontWeight: 600,
+                borderTop: `1px solid ${theme.footerBorder}`,
+                paddingTop: compact ? '3px' : '8px',
+                width: '100%',
+              }}
+            >
+              Next Visit: {evalRes.next}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const filteredScreens = screens.filter(
     (s) => selectedDept === 'all' || s.departmentId === selectedDept
@@ -141,6 +292,9 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
           {filteredScreens.map((screen) => {
             const dept = departments.find((d) => d.id === screen.departmentId);
             const isOnline = screen.connectionStatus === 'online';
+            const doctorEval = dept ? evaluateDoctorSchedule(dept, nowDate) : null;
+            const isDoctorUnavailable =
+              doctorEval?.status === 'ON_LEAVE' || doctorEval?.status === 'OFF_HOURS';
 
             return (
               <div
@@ -184,7 +338,9 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
                     justifyContent: 'center',
                   }}
                 >
-                  {screen.latestSnapshot ? (
+                  {isDoctorUnavailable && doctorEval ? (
+                    renderDoctorNoticePreview(dept, doctorEval, true)
+                  ) : screen.latestSnapshot ? (
                     <img
                       src={screen.latestSnapshot}
                       alt={screen.name}
@@ -302,7 +458,11 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
       )}
 
       {/* Fullscreen Modal Preview */}
-      {fullscreenFeed && (
+      {fullscreenFeed && (() => {
+        const fsDept = departments.find((d) => d.id === fullscreenFeed.departmentId);
+        const fsEval = fsDept ? evaluateDoctorSchedule(fsDept, nowDate) : null;
+        const fsUnavailable = fsEval?.status === 'ON_LEAVE' || fsEval?.status === 'OFF_HOURS';
+        return (
         <div className="modal-overlay" onClick={() => setFullscreenFeed(null)}>
           <div
             className="modal-content"
@@ -327,7 +487,9 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
 
             <div className="modal-body" style={{ padding: '16px', backgroundColor: '#0B0A11' }}>
               <div style={{ width: '100%', aspectRatio: '16 / 9', position: 'relative' }}>
-                {fullscreenFeed.latestSnapshot ? (
+                {fsUnavailable && fsEval ? (
+                  renderDoctorNoticePreview(fsDept, fsEval, false)
+                ) : fullscreenFeed.latestSnapshot ? (
                   <img
                     src={fullscreenFeed.latestSnapshot}
                     alt={fullscreenFeed.name}
@@ -349,7 +511,9 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
 
             <div className="modal-footer">
               <div style={{ marginRight: 'auto', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                Queue URL: {fullscreenFeed.queueUrl || 'Not configured'}
+                {fsUnavailable && fsEval
+                  ? `Doctor Status: ${fsEval.status === 'ON_LEAVE' ? 'On Leave' : 'Outside Visiting Hours'} (Queue hidden)`
+                  : `Queue URL: ${fullscreenFeed.queueUrl || 'Not configured'}`}
               </div>
               <button
                 className="btn btn-outline btn-sm"
@@ -360,7 +524,8 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -1,3 +1,5 @@
+import '../../models/display_models.dart';
+
 class DoctorScheduleEvaluation {
   final String status; // 'ON_LEAVE', 'OFF_HOURS', or 'AVAILABLE'
   final String title;
@@ -31,6 +33,7 @@ const _defaultMessage = '{doctor} is not available right now. Next visit: {next}
 const _defaultLeaveTitle = 'Doctor On Leave';
 const _defaultLeaveMessage = '{doctor} is on leave from {from} to {till}.';
 const _dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const _dayShorts = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 int? _parseTimeToMinutes(String? hhmm) {
@@ -156,9 +159,24 @@ DoctorScheduleEvaluation evaluateDoctorSchedule(
   final istWeekday = istNow.weekday % 7; // Sunday=7 -> 0, Monday=1 -> 1, ..., Saturday=6 -> 6
   final istMinutes = istNow.hour * 60 + istNow.minute;
 
+  final leaveEnabled = doctorSettings['leaveEnabled'] == true;
+  final leaveFrom = doctorSettings['leaveFrom']?.toString().trim() ?? '';
+  final leaveTill = doctorSettings['leaveTill']?.toString().trim() ?? '';
+  final bool hasLeaveWindow = leaveEnabled &&
+      _isValidDateStr(leaveFrom) &&
+      _isValidDateStr(leaveTill) &&
+      leaveFrom.compareTo(leaveTill) <= 0 &&
+      istDateStr.compareTo(leaveTill) <= 0;
+
+  bool isDateCoveredByLeave(String dateStr) {
+    if (!hasLeaveWindow) return false;
+    return dateStr.compareTo(leaveFrom) >= 0 && dateStr.compareTo(leaveTill) <= 0;
+  }
+
   String nextVisit = 'Not scheduled';
   if (visitingDays.isNotEmpty && slots.isNotEmpty) {
-    if (visitingDays.contains(istWeekday)) {
+    final bool todayOnLeave = isDateCoveredByLeave(istDateStr);
+    if (!todayOnLeave && visitingDays.contains(istWeekday)) {
       final upcomingToday = slots.where((s) => s.startMin > istMinutes).toList();
       if (upcomingToday.isNotEmpty) {
         nextVisit = 'Today, ${_format12Hour(upcomingToday.first.startMin)}';
@@ -166,27 +184,41 @@ DoctorScheduleEvaluation evaluateDoctorSchedule(
     }
     if (nextVisit == 'Not scheduled') {
       final firstSlot = slots.first;
-      for (int offset = 1; offset <= 7; offset++) {
-        final candidateDay = (istWeekday + offset) % 7;
+      bool skippedAnyLeaveDay = todayOnLeave;
+      final istMidnightUtc = DateTime.utc(istNow.year, istNow.month, istNow.day);
+      for (int offset = 1; offset <= 400; offset++) {
+        final candidateDt = istMidnightUtc.add(Duration(days: offset));
+        final candidateDateStr =
+            '${candidateDt.year.toString().padLeft(4, '0')}-${candidateDt.month.toString().padLeft(2, '0')}-${candidateDt.day.toString().padLeft(2, '0')}';
+        if (isDateCoveredByLeave(candidateDateStr)) {
+          skippedAnyLeaveDay = true;
+          continue;
+        }
+        final candidateDay = candidateDt.weekday % 7;
         if (visitingDays.contains(candidateDay)) {
-          final dayLabel = offset == 1 ? 'Tomorrow' : _dayNames[candidateDay];
-          nextVisit = '$dayLabel, ${_format12Hour(firstSlot.startMin)}';
+          final timeLabel = _format12Hour(firstSlot.startMin);
+          if (offset == 1) {
+            nextVisit = 'Tomorrow, $timeLabel';
+          } else if (offset <= 6 || (offset == 7 && !skippedAnyLeaveDay)) {
+            nextVisit = '${_dayNames[candidateDay]}, $timeLabel';
+          } else {
+            final monthLabel = _monthNames[candidateDt.month - 1];
+            nextVisit =
+                '${_dayShorts[candidateDay]}, ${candidateDt.day.toString().padLeft(2, '0')} $monthLabel, $timeLabel';
+          }
           break;
         }
       }
     }
   }
 
-  final leaveEnabled = doctorSettings['leaveEnabled'] == true;
-  final leaveFrom = doctorSettings['leaveFrom']?.toString().trim();
-  final leaveTill = doctorSettings['leaveTill']?.toString().trim();
   final fromLabel = _formatLeaveDate(leaveFrom);
   final tillLabel = _formatLeaveDate(leaveTill);
 
   if (leaveEnabled &&
       _isValidDateStr(leaveFrom) &&
       _isValidDateStr(leaveTill) &&
-      leaveFrom!.compareTo(leaveTill!) <= 0 &&
+      leaveFrom.compareTo(leaveTill) <= 0 &&
       istDateStr.compareTo(leaveFrom) >= 0 &&
       istDateStr.compareTo(leaveTill) <= 0) {
     final customTiming = (doctorSettings['leaveTimingText']?.toString() ?? '').trim();
@@ -253,4 +285,131 @@ DoctorScheduleEvaluation evaluateDoctorSchedule(
     next: nextVisit,
     showTiming: false,
   );
+}
+
+PlaylistItem _createNoticeItem(int duration, int order, String seed) {
+  return PlaylistItem(
+    id: 'notice-$seed-$order',
+    type: 'notice',
+    title: 'Doctor Availability Notice',
+    duration: duration > 0 ? duration : 20,
+    order: order,
+    muted: true,
+  );
+}
+
+/// Builds the player's effective playlist from cached config items and locally evaluated doctor status.
+/// Mirrors Admin_Website & backend logic: replaces queue items with notice items when unavailable,
+/// inserts a 20s notice after any ad lacking a following queue/notice item, prevents consecutive notices
+/// (including across loop wrap), and emits continuous notice when paused or without ads.
+List<PlaylistItem> buildEffectivePlaylist(
+  List<PlaylistItem> rawItems, {
+  required String doctorStatus,
+  bool isPaused = false,
+  int defaultNoticeDuration = 20,
+}) {
+  final int fallbackDur = defaultNoticeDuration > 0 ? defaultNoticeDuration : 20;
+
+  if (doctorStatus == 'AVAILABLE') {
+    if (isPaused) {
+      return [
+        PlaylistItem(
+          id: 'queue-paused-1',
+          type: 'queue',
+          title: 'Doctor Live Token Queue',
+          duration: 30,
+          order: 1,
+        ),
+      ];
+    }
+    if (rawItems.isEmpty) {
+      return [
+        PlaylistItem(
+          id: 'queue-fallback-1',
+          type: 'queue',
+          title: 'Doctor Live Token Queue',
+          duration: fallbackDur,
+          order: 1,
+        ),
+      ];
+    }
+    return [
+      for (int idx = 0; idx < rawItems.length; idx++)
+        PlaylistItem(
+          id: rawItems[idx].id,
+          type: rawItems[idx].type,
+          mediaId: rawItems[idx].mediaId,
+          mediaUrl: rawItems[idx].mediaUrl,
+          title: rawItems[idx].title,
+          duration: rawItems[idx].duration > 0 ? rawItems[idx].duration : fallbackDur,
+          order: idx + 1,
+          muted: rawItems[idx].muted,
+          sha256Hash: rawItems[idx].sha256Hash,
+        ),
+    ];
+  }
+
+  if (isPaused || rawItems.isEmpty) {
+    return [_createNoticeItem(fallbackDur, 1, 'continuous')];
+  }
+
+  final List<PlaylistItem> result = [];
+  for (int i = 0; i < rawItems.length; i++) {
+    final item = rawItems[i];
+    if (item.type == 'queue' || item.type == 'notice') {
+      final dur = item.duration > 0 ? item.duration : fallbackDur;
+      if (result.isEmpty || result.last.type != 'notice') {
+        result.add(_createNoticeItem(dur, result.length + 1, '$i'));
+      }
+    } else {
+      result.add(
+        PlaylistItem(
+          id: item.id,
+          type: item.type,
+          mediaId: item.mediaId,
+          mediaUrl: item.mediaUrl,
+          title: item.title,
+          duration: item.duration > 0 ? item.duration : fallbackDur,
+          order: result.length + 1,
+          muted: item.muted,
+          sha256Hash: item.sha256Hash,
+        ),
+      );
+      final next = i + 1 < rawItems.length ? rawItems[i + 1] : null;
+      if (next == null || (next.type != 'queue' && next.type != 'notice')) {
+        result.add(_createNoticeItem(fallbackDur, result.length + 1, 'after-$i'));
+      }
+    }
+  }
+
+  if (result.length > 1 && result.first.type == 'notice' && result.last.type == 'notice') {
+    result.removeLast();
+  }
+
+  final bool hasAds = result.any((it) => it.type != 'notice');
+  if (!hasAds) {
+    final dur = result.isNotEmpty && result.first.duration > 0 ? result.first.duration : fallbackDur;
+    return [_createNoticeItem(dur, 1, 'only')];
+  }
+
+  return [
+    for (int idx = 0; idx < result.length; idx++)
+      PlaylistItem(
+        id: result[idx].id,
+        type: result[idx].type,
+        mediaId: result[idx].mediaId,
+        mediaUrl: result[idx].mediaUrl,
+        title: result[idx].title,
+        duration: result[idx].duration,
+        order: idx + 1,
+        muted: result[idx].muted,
+        sha256Hash: result[idx].sha256Hash,
+      ),
+  ];
+}
+
+int resolvePlaylistIndexOnReset(int currentIndex, int nextLength) {
+  if (nextLength <= 0) return 0;
+  if (currentIndex < 0 || currentIndex >= nextLength) return 0;
+  return currentIndex;
 }
