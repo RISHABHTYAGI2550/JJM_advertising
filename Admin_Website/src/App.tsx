@@ -318,6 +318,9 @@ export const App: React.FC = () => {
     [currentUser]
   );
 
+  const fetchDataRef = useRef(fetchData);
+  fetchDataRef.current = fetchData;
+
   // Global 401 & 403 listeners, live socket permission updates, and window focus re-validation
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -329,7 +332,7 @@ export const App: React.FC = () => {
       if (!cancelled) {
         setAuthLoading(false);
         if (freshUser) {
-          await fetchData(freshUser);
+          await fetchDataRef.current(freshUser);
         }
       }
     })();
@@ -349,7 +352,7 @@ export const App: React.FC = () => {
       lastFocusSyncRef.current = now;
       const updated = await refreshAuthUser();
       if (updated) {
-        await fetchData(updated);
+        await fetchDataRef.current(updated);
       }
     };
     window.addEventListener('focus', syncOnFocus);
@@ -360,20 +363,27 @@ export const App: React.FC = () => {
     const debouncedFetch = () => {
       if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
       fetchDebounceRef.current = setTimeout(() => {
-        fetchData();
+        fetchDataRef.current();
       }, 2000);
+    };
+
+    const handleFloorsChanged = () => {
+      fetchDataRef.current();
+    };
+    const handleDeptsChanged = () => {
+      fetchDataRef.current();
     };
 
     const handlePermissionsUpdated = async () => {
       const updated = await refreshAuthUser();
       if (updated) {
-        await fetchData(updated);
+        await fetchDataRef.current(updated);
       }
     };
 
     socket.on('screens:changed', debouncedFetch);
-    socket.on('floors:changed', () => fetchData());
-    socket.on('departments:changed', () => fetchData());
+    socket.on('floors:changed', handleFloorsChanged);
+    socket.on('departments:changed', handleDeptsChanged);
     socket.on('auth:permissions_updated', handlePermissionsUpdated);
     socket.on('auth:session_revoked', handleLogout);
 
@@ -415,8 +425,8 @@ export const App: React.FC = () => {
       window.removeEventListener('focus', syncOnFocus);
       document.removeEventListener('visibilitychange', syncOnFocus);
       socket.off('screens:changed', debouncedFetch);
-      socket.off('floors:changed');
-      socket.off('departments:changed');
+      socket.off('floors:changed', handleFloorsChanged);
+      socket.off('departments:changed', handleDeptsChanged);
       socket.off('auth:permissions_updated', handlePermissionsUpdated);
       socket.off('auth:session_revoked', handleLogout);
       socket.off('screen:status_change');

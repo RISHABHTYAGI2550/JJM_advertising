@@ -11,6 +11,7 @@ interface DeploymentReconciliationProps {
 
 export const DeploymentReconciliation: React.FC<DeploymentReconciliationProps> = () => {
   const {
+    user,
     can,
     canAny,
     filterAllowedScreens,
@@ -213,7 +214,7 @@ export const DeploymentReconciliation: React.FC<DeploymentReconciliationProps> =
             {screens.length === 0 ? (
               <tr>
                 <td colSpan={canSyncSingle ? 8 : 7} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
-                  No TV displays registered
+                  {!user?.isSuperAdmin ? 'No departments/screens assigned. Contact your administrator.' : 'No TV displays registered'}
                 </td>
               </tr>
             ) : (

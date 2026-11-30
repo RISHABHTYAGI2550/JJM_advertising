@@ -4,6 +4,7 @@ import { io } from 'socket.io-client';
 import { AlertTriangle, Activity, Wifi, WifiOff, Clock, CalendarOff } from 'lucide-react';
 import { buildEffectivePlaylist, evaluateDoctorSchedule, getKolkataTimeParts } from '../utils/visitingHours';
 import { getDoctorNoticeTheme } from '../utils/doctorThemes';
+import { generateNoticeSpeechTexts } from '../utils/noticeSpeech';
 import { DoctorScheduleStatus } from '../types';
 
 interface PublicDisplayViewProps {
@@ -24,6 +25,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [queueReloadKey, setQueueReloadKey] = useState(0);
   const [overlayScale, setOverlayScale] = useState(1);
+  const [audioInteractionNeeded, setAudioInteractionNeeded] = useState(false);
 
   const socketRef = useRef<any>(null);
   const cycleTimerRef = useRef<any>(null);
@@ -32,6 +34,12 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const emergencyAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastSoundEmergencyIdRef = useRef<string | null>(null);
+  const audioUnlockedRef = useRef<boolean>(false);
+  const activeEmergencyRef = useRef<any>(null);
+  const emergencyRepeatTimerRef = useRef<any>(null);
+  const emergencyVoiceStoppedRef = useRef<boolean>(false);
+  const emergencyVersionRef = useRef<number>(0);
+  const isEmergencyAudioPlayingRef = useRef<boolean>(false);
 
   // Refs so socket connect & heartbeat callbacks never read stale closures
   const configRef = useRef<any>(null);
@@ -97,6 +105,78 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     }
   }, [screenId, applyServerConfig]);
 
+  const unlockAudio = useCallback(() => {
+    audioUnlockedRef.current = true;
+    setAudioInteractionNeeded(false);
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const dummyUtterance = new SpeechSynthesisUtterance('');
+        dummyUtterance.volume = 0;
+        window.speechSynthesis.speak(dummyUtterance);
+      }
+    } catch {}
+  }, []);
+
+  const speakUtteranceWeb = useCallback((text: string, lang: string, volume = 1.0) => {
+    return new Promise<void>((resolve) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
+        resolve();
+        return;
+      }
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = lang;
+        u.rate = 0.9;
+        u.pitch = 1.0;
+        u.volume = Math.max(0, Math.min(1, volume));
+        u.onend = () => resolve();
+        u.onerror = (e) => {
+          if ((e as any)?.error === 'not-allowed') {
+            setAudioInteractionNeeded(true);
+          }
+          resolve();
+        };
+        window.speechSynthesis.speak(u);
+      } catch {
+        resolve();
+      }
+    });
+  }, []);
+
+  const executeWebSpeech = useCallback(
+    async (opts: {
+      language: 'hi' | 'en' | 'both';
+      textHindi?: string;
+      textEnglish?: string;
+      repeatCount?: number;
+    }) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+
+      const repeat = Math.max(1, opts.repeatCount || 1);
+      const needHi = (opts.language === 'hi' || opts.language === 'both') && !!opts.textHindi;
+      const needEn = (opts.language === 'en' || opts.language === 'both') && !!opts.textEnglish;
+
+      for (let r = 0; r < repeat; r++) {
+        if (needHi && opts.textHindi) {
+          await speakUtteranceWeb(opts.textHindi, 'hi-IN');
+        }
+        if (needHi && needEn) {
+          await new Promise((res) => setTimeout(res, 500));
+        }
+        if (needEn && opts.textEnglish) {
+          await speakUtteranceWeb(opts.textEnglish, 'en-IN');
+        }
+        if (r < repeat - 1) {
+          await new Promise((res) => setTimeout(res, 1000));
+        }
+      }
+    },
+    [speakUtteranceWeb]
+  );
+
   useEffect(() => {
     const scheduleTimer = setInterval(() => setNowTick(Date.now()), 2_000);
     return () => clearInterval(scheduleTimer);
@@ -142,17 +222,101 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
 
     socket.on('emergency:update', (data: any) => {
       const ann = data?.announcement !== undefined ? data.announcement : data;
-      setActiveEmergency(ann && ann.active !== false ? ann : null);
+      const em = ann && ann.active !== false ? ann : null;
+      activeEmergencyRef.current = em;
+      setActiveEmergency(em);
     });
 
     socket.on('emergency:dismiss', () => {
+      activeEmergencyRef.current = null;
       setActiveEmergency(null);
+    });
+
+    socket.on('emergency:voice_control', (data: any) => {
+      const action = data?.action;
+      const emergId = data?.emergencyId;
+      const ver = Number(data?.version) || 0;
+
+      if (!activeEmergencyRef.current || activeEmergencyRef.current.id !== emergId) return;
+      emergencyVersionRef.current = ver;
+
+      if (action === 'speak_now') {
+        emergencyVoiceStoppedRef.current = false;
+        try {
+          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+        } catch {}
+        triggerWebEmergencyCycle(activeEmergencyRef.current);
+      } else if (action === 'stop_voice') {
+        emergencyVoiceStoppedRef.current = true;
+        stopEmergencyAudio();
+      } else if (action === 'resume_voice') {
+        emergencyVoiceStoppedRef.current = false;
+        triggerWebEmergencyCycle(activeEmergencyRef.current);
+      } else if (action === 'update_repeat') {
+        if (emergencyRepeatTimerRef.current) {
+          clearInterval(emergencyRepeatTimerRef.current);
+          emergencyRepeatTimerRef.current = null;
+        }
+        const updated = {
+          ...activeEmergencyRef.current,
+          repeatEnabled:
+            data.repeatEnabled !== undefined
+              ? data.repeatEnabled
+              : activeEmergencyRef.current.repeatEnabled,
+          repeatIntervalSeconds:
+            data.repeatIntervalSeconds !== undefined
+              ? data.repeatIntervalSeconds
+              : activeEmergencyRef.current.repeatIntervalSeconds,
+        };
+        activeEmergencyRef.current = updated;
+        setActiveEmergency(updated);
+
+        const repEnabled = updated.repeatEnabled !== false;
+        const repSec = Math.max(15, Number(updated.repeatIntervalSeconds) || 60);
+        if (repEnabled && !emergencyVoiceStoppedRef.current) {
+          emergencyRepeatTimerRef.current = setInterval(() => {
+            if (activeEmergencyRef.current && !emergencyVoiceStoppedRef.current) {
+              triggerWebEmergencyCycle(activeEmergencyRef.current);
+            }
+          }, repSec * 1000);
+        }
+      }
+    });
+
+    socket.on('command:received', async ({ commandId, commandType, payload }: any) => {
+      if (commandType === 'SPEAK_TEXT') {
+        const lang = payload?.language || 'both';
+        const textHi = payload?.textHindi || payload?.text;
+        const textEn = payload?.textEnglish || payload?.text;
+        const repeat = payload?.repeatCount || 1;
+
+        socket.emit('screen:command_applied', { commandId });
+        await executeWebSpeech({
+          language: lang,
+          textHindi: textHi,
+          textEnglish: textEn,
+          repeatCount: repeat,
+        });
+        socket.emit('screen:command_ack', { commandId, result: { spoken: true } });
+      } else if (commandType === 'STOP_SPEECH') {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+        socket.emit('screen:command_applied', { commandId });
+        socket.emit('screen:command_ack', { commandId, result: { stopped: true } });
+      } else if (commandType === 'RELOAD_QUEUE') {
+        setQueueReloadKey((prev) => prev + 1);
+        socket.emit('screen:command_applied', { commandId });
+        socket.emit('screen:command_ack', { commandId, result: { reloaded: true } });
+      }
     });
 
     return () => {
       socket.disconnect();
     };
-  }, [screenId, fetchConfig, applyServerConfig]);
+  }, [screenId, fetchConfig, applyServerConfig, executeWebSpeech]);
 
   // Dynamic heartbeat interval driven by settings.heartbeatSeconds
   const heartbeatSeconds = Math.max(5, Number(config?.settings?.heartbeatSeconds) || 15);
@@ -189,43 +353,148 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     } catch {}
   }, []);
 
+  const triggerWebEmergencyCycle = useCallback(
+    async (ann: any) => {
+      if (!ann || isEmergencyAudioPlayingRef.current || emergencyVoiceStoppedRef.current) return;
+      isEmergencyAudioPlayingRef.current = true;
+
+      try {
+        const soundEnabled = configRef.current?.settings?.emergencySoundEnabled !== false;
+        if (!soundEnabled) return;
+
+        const playBeep = ann.playBeep !== false;
+        const useTts = ann.useTts !== false;
+        const voiceStopped = emergencyVoiceStoppedRef.current || ann.voiceStopped === true;
+
+        // 1. SIREN / BEEP FIRST
+        if (playBeep) {
+          await new Promise<void>((resolve) => {
+            try {
+              const audio = emergencyAudioRef.current || new Audio('/audio/emergency_beep.wav');
+              emergencyAudioRef.current = audio;
+              audio.currentTime = 0;
+              const vol =
+                typeof ann.emergencyVolume === 'number'
+                  ? Math.max(0, Math.min(100, ann.emergencyVolume)) / 100
+                  : 1.0;
+              audio.volume = vol;
+
+              const onEnd = () => {
+                audio.removeEventListener('ended', onEnd);
+                resolve();
+              };
+              audio.addEventListener('ended', onEnd);
+              audio.play().catch(() => {
+                setAudioInteractionNeeded(true);
+                resolve();
+              });
+
+              setTimeout(() => {
+                audio.removeEventListener('ended', onEnd);
+                resolve();
+              }, 2500);
+            } catch {
+              resolve();
+            }
+          });
+
+          // Delay 300ms so beep and speech never clash or overlap
+          await new Promise((res) => setTimeout(res, 300));
+        }
+
+        if (emergencyVoiceStoppedRef.current || !activeEmergencyRef.current) return;
+
+        // 2. TTS SPEECH SECOND (Never overlapping with siren)
+        if (useTts && !voiceStopped && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          const rawMsg = ann.message || '';
+          const textHindi = (ann.textHindi || '').trim();
+          const textEnglish = (ann.textEnglish || '').trim();
+          const lang = ann.language || 'both';
+
+          const hindiMsg = textHindi || rawMsg;
+          const englishMsg = textEnglish || rawMsg;
+          const isIdentical = hindiMsg.trim() === englishMsg.trim();
+          const emergVol =
+            typeof ann.emergencyVolume === 'number'
+              ? Math.max(0, Math.min(100, ann.emergencyVolume)) / 100
+              : 1.0;
+
+          if (lang === 'hi') {
+            if (hindiMsg) await speakUtteranceWeb(hindiMsg, 'hi-IN', emergVol);
+          } else if (lang === 'en') {
+            if (englishMsg) await speakUtteranceWeb(englishMsg, 'en-IN', emergVol);
+          } else {
+            // both
+            if (isIdentical) {
+              if (hindiMsg) await speakUtteranceWeb(hindiMsg, 'hi-IN', emergVol);
+            } else {
+              if (hindiMsg) await speakUtteranceWeb(hindiMsg, 'hi-IN', emergVol);
+              if (!emergencyVoiceStoppedRef.current && activeEmergencyRef.current) {
+                await new Promise((res) => setTimeout(res, 600));
+                if (englishMsg) await speakUtteranceWeb(englishMsg, 'en-IN', emergVol);
+              }
+            }
+          }
+        }
+      } finally {
+        isEmergencyAudioPlayingRef.current = false;
+      }
+    },
+    [speakUtteranceWeb]
+  );
+
   // Emergency Sound Master Switch + bundled offline WAV + Web Speech TTS (respecting browser autoplay policies)
   const emergencySoundEnabled = config?.settings?.emergencySoundEnabled !== false;
   useEffect(() => {
+    activeEmergencyRef.current = activeEmergency;
     if (!activeEmergency || !emergencySoundEnabled) {
+      if (emergencyRepeatTimerRef.current) {
+        clearInterval(emergencyRepeatTimerRef.current);
+        emergencyRepeatTimerRef.current = null;
+      }
       stopEmergencyAudio();
       if (!activeEmergency) {
         lastSoundEmergencyIdRef.current = null;
+        emergencyVersionRef.current = 0;
       }
       return;
     }
 
-    const emergencyKey = String(activeEmergency.id || `${activeEmergency.title}:${activeEmergency.message}`);
-    if (lastSoundEmergencyIdRef.current === emergencyKey) {
+    const emergencyId = String(activeEmergency.id || `${activeEmergency.title}:${activeEmergency.message}`);
+    const version = Number(activeEmergency.version) || 1;
+
+    if (lastSoundEmergencyIdRef.current === emergencyId && emergencyVersionRef.current === version) {
       return;
     }
-    lastSoundEmergencyIdRef.current = emergencyKey;
+    lastSoundEmergencyIdRef.current = emergencyId;
+    emergencyVersionRef.current = version;
+    emergencyVoiceStoppedRef.current = activeEmergency.voiceStopped === true;
 
-    if (activeEmergency.playBeep !== false) {
-      try {
-        const audio = emergencyAudioRef.current || new Audio('/audio/emergency_beep.wav');
-        emergencyAudioRef.current = audio;
-        audio.currentTime = 0;
-        audio.play().catch(() => {
-          // Browser autoplay may block unmuted audio before user interaction
-        });
-      } catch {}
+    triggerWebEmergencyCycle(activeEmergency);
+
+    if (emergencyRepeatTimerRef.current) {
+      clearInterval(emergencyRepeatTimerRef.current);
+      emergencyRepeatTimerRef.current = null;
     }
 
-    if (activeEmergency.useTts !== false && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(`Attention please. ${activeEmergency.message || ''}`);
-        utterance.rate = 0.92;
-        window.speechSynthesis.speak(utterance);
-      } catch {}
+    const repeatEnabled = activeEmergency.repeatEnabled !== false;
+    const repeatSec = Math.max(15, Number(activeEmergency.repeatIntervalSeconds) || 60);
+
+    if (repeatEnabled && !emergencyVoiceStoppedRef.current) {
+      emergencyRepeatTimerRef.current = setInterval(() => {
+        if (activeEmergencyRef.current && !emergencyVoiceStoppedRef.current) {
+          triggerWebEmergencyCycle(activeEmergencyRef.current);
+        }
+      }, repeatSec * 1000);
     }
-  }, [activeEmergency, emergencySoundEnabled, stopEmergencyAudio]);
+
+    return () => {
+      if (emergencyRepeatTimerRef.current) {
+        clearInterval(emergencyRepeatTimerRef.current);
+        emergencyRepeatTimerRef.current = null;
+      }
+    };
+  }, [activeEmergency, emergencySoundEnabled, stopEmergencyAudio, triggerWebEmergencyCycle]);
 
   useEffect(() => stopEmergencyAudio, [stopEmergencyAudio]);
 
@@ -302,6 +571,48 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
     }
     prevDoctorUnavailableRef.current = isDoctorUnavailable;
   }, [isDoctorUnavailable]);
+
+  // TV Notice Auto-Speak timer
+  useEffect(() => {
+    if (!isDoctorUnavailable || isPowerOff || isPaused || activeEmergency) {
+      return;
+    }
+    const autoSpeakConf = config?.settings?.autoSpeak;
+    if (autoSpeakConf?.enabled === false) return;
+
+    const intervalMinutes = Math.max(1, autoSpeakConf?.intervalMinutes || 5);
+    const lang = (autoSpeakConf?.language || 'both') as 'hi' | 'en' | 'both';
+
+    const triggerNoticeSpeech = () => {
+      const docSettings = config?.settings?.doctor;
+      let hi = docSettings?.speechTextHindi;
+      let en = docSettings?.speechTextEnglish;
+      if (!hi && !en) {
+        const gen = generateNoticeSpeechTexts({
+          status: doctorStatus,
+          doctorName: docSettings?.name,
+          departmentName: config?.departmentName,
+          leaveFrom: docSettings?.leaveFrom,
+          leaveTill: docSettings?.leaveTill,
+          leaveMessage: docSettings?.leaveMessage,
+          visitingHours: docSettings?.timingText,
+          nextVisit: docSettings?.nextVisit,
+        });
+        hi = gen.hindi;
+        en = gen.english;
+      }
+
+      executeWebSpeech({
+        language: lang,
+        textHindi: hi,
+        textEnglish: en,
+        repeatCount: 1,
+      });
+    };
+
+    const timer = setInterval(triggerNoticeSpeech, intervalMinutes * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [isDoctorUnavailable, isPowerOff, isPaused, activeEmergency, config, doctorStatus, executeWebSpeech]);
 
   const safeIndex = effectivePlaylist.length > 0 ? currentIndex % effectivePlaylist.length : 0;
   const currentItem = effectivePlaylist.length > 0 ? effectivePlaylist[safeIndex] : null;
@@ -816,6 +1127,32 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({ screenId }
           {isConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
           <span>{isConnected ? 'LIVE' : 'RECONNECTING'}</span>
         </div>
+      )}
+      {/* Audio Unlock Button for browser autoplay policies */}
+      {audioInteractionNeeded && (
+        <button
+          onClick={unlockAudio}
+          style={{
+            position: 'fixed',
+            bottom: '20px',
+            right: '20px',
+            zIndex: 9999,
+            backgroundColor: 'rgba(30, 41, 59, 0.95)',
+            color: '#fff',
+            border: '1px solid rgba(255,255,255,0.2)',
+            borderRadius: '9999px',
+            padding: '10px 18px',
+            fontSize: '13px',
+            fontWeight: 600,
+            cursor: 'pointer',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <span>🔊 Tap to enable TV sound</span>
+        </button>
       )}
     </div>
   );

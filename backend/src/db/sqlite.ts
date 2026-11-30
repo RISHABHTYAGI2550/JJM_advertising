@@ -1,6 +1,12 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
+import {
+  enforcePermissionDependencies,
+  getPermValue,
+  normalizePermissions,
+  PERMISSION_REGISTRY,
+} from '../services/permissions';
 
 const resolveDataDir = (): string => {
   if (process.env.DATA_DIR && process.env.DATA_DIR.trim()) {
@@ -107,6 +113,8 @@ export function initDatabaseSchema() {
       leave_message TEXT NOT NULL DEFAULT '{doctor} is on leave from {from} to {till}.',
       leave_show_timing INTEGER NOT NULL DEFAULT 1,
       leave_timing_text TEXT NOT NULL DEFAULT '',
+      custom_speech_text_hindi TEXT DEFAULT NULL,
+      custom_speech_text_english TEXT DEFAULT NULL,
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL
     );
@@ -163,6 +171,17 @@ export function initDatabaseSchema() {
       rotation INTEGER NOT NULL DEFAULT 0,
       latest_snapshot TEXT,
       latest_snapshot_time TEXT,
+      desired_volume INTEGER DEFAULT NULL,
+      desired_muted INTEGER DEFAULT 0,
+      actual_volume INTEGER DEFAULT NULL,
+      actual_muted INTEGER DEFAULT NULL,
+      is_volume_fixed INTEGER DEFAULT 0,
+      sound_error_message TEXT DEFAULT NULL,
+      auto_speak_enabled INTEGER NOT NULL DEFAULT 1,
+      auto_speak_interval_minutes INTEGER NOT NULL DEFAULT 5,
+      auto_speak_language TEXT NOT NULL DEFAULT 'both',
+      tts_hindi_available INTEGER NOT NULL DEFAULT 0,
+      tts_english_available INTEGER NOT NULL DEFAULT 0,
       last_heartbeat TEXT,
       last_heartbeat_at TEXT,
       last_sync_at TEXT,
@@ -271,6 +290,14 @@ export function initDatabaseSchema() {
       is_active INTEGER NOT NULL DEFAULT 1,
       play_beep INTEGER NOT NULL DEFAULT 1,
       use_tts INTEGER NOT NULL DEFAULT 1,
+      language TEXT NOT NULL DEFAULT 'both',
+      text_hindi TEXT,
+      text_english TEXT,
+      repeat_enabled INTEGER NOT NULL DEFAULT 1,
+      repeat_interval_seconds INTEGER NOT NULL DEFAULT 60,
+      emergency_volume INTEGER NOT NULL DEFAULT 100,
+      version INTEGER NOT NULL DEFAULT 1,
+      voice_stopped INTEGER NOT NULL DEFAULT 0,
       duration_seconds INTEGER,
       expires_at INTEGER,
       created_at TEXT NOT NULL,
@@ -403,6 +430,8 @@ export function initDatabaseSchema() {
       ['leave_show_timing', 'ALTER TABLE departments ADD COLUMN leave_show_timing INTEGER NOT NULL DEFAULT 1;'],
       ['leave_timing_text', "ALTER TABLE departments ADD COLUMN leave_timing_text TEXT NOT NULL DEFAULT '';"],
       ['floor_id', 'ALTER TABLE departments ADD COLUMN floor_id TEXT REFERENCES floors(id);'],
+      ['custom_speech_text_hindi', 'ALTER TABLE departments ADD COLUMN custom_speech_text_hindi TEXT DEFAULT NULL;'],
+      ['custom_speech_text_english', 'ALTER TABLE departments ADD COLUMN custom_speech_text_english TEXT DEFAULT NULL;'],
     ];
     for (const [colName, sql] of deptAlterStatements) {
       if (!existingDeptCols.has(colName)) {
@@ -411,6 +440,55 @@ export function initDatabaseSchema() {
     }
   } catch (e: any) {
     console.error('Error migrating departments columns:', e.message);
+  }
+
+  // Safe additive migrations for screens sound control columns
+  try {
+    const screenCols = sqlite.prepare("PRAGMA table_info(screens)").all() as Array<{ name: string }>;
+    const existingScreenCols = new Set(screenCols.map((c) => c.name));
+    const screenAlterStatements: Array<[string, string]> = [
+      ['desired_volume', 'ALTER TABLE screens ADD COLUMN desired_volume INTEGER DEFAULT NULL;'],
+      ['desired_muted', 'ALTER TABLE screens ADD COLUMN desired_muted INTEGER DEFAULT 0;'],
+      ['actual_volume', 'ALTER TABLE screens ADD COLUMN actual_volume INTEGER DEFAULT NULL;'],
+      ['actual_muted', 'ALTER TABLE screens ADD COLUMN actual_muted INTEGER DEFAULT NULL;'],
+      ['is_volume_fixed', 'ALTER TABLE screens ADD COLUMN is_volume_fixed INTEGER DEFAULT 0;'],
+      ['sound_error_message', 'ALTER TABLE screens ADD COLUMN sound_error_message TEXT DEFAULT NULL;'],
+      ['auto_speak_enabled', 'ALTER TABLE screens ADD COLUMN auto_speak_enabled INTEGER NOT NULL DEFAULT 1;'],
+      ['auto_speak_interval_minutes', 'ALTER TABLE screens ADD COLUMN auto_speak_interval_minutes INTEGER NOT NULL DEFAULT 5;'],
+      ['auto_speak_language', "ALTER TABLE screens ADD COLUMN auto_speak_language TEXT NOT NULL DEFAULT 'both';"],
+      ['tts_hindi_available', 'ALTER TABLE screens ADD COLUMN tts_hindi_available INTEGER NOT NULL DEFAULT 0;'],
+      ['tts_english_available', 'ALTER TABLE screens ADD COLUMN tts_english_available INTEGER NOT NULL DEFAULT 0;'],
+    ];
+    for (const [colName, sql] of screenAlterStatements) {
+      if (!existingScreenCols.has(colName)) {
+        sqlite.exec(sql);
+      }
+    }
+  } catch (e: any) {
+    console.error('Error migrating screens sound columns:', e.message);
+  }
+
+  // Safe additive migrations for emergency_events voice control columns
+  try {
+    const emergCols = sqlite.prepare("PRAGMA table_info(emergency_events)").all() as Array<{ name: string }>;
+    const existingEmergCols = new Set(emergCols.map((c) => c.name));
+    const emergAlterStatements: Array<[string, string]> = [
+      ['language', "ALTER TABLE emergency_events ADD COLUMN language TEXT NOT NULL DEFAULT 'both';"],
+      ['text_hindi', 'ALTER TABLE emergency_events ADD COLUMN text_hindi TEXT DEFAULT NULL;'],
+      ['text_english', 'ALTER TABLE emergency_events ADD COLUMN text_english TEXT DEFAULT NULL;'],
+      ['repeat_enabled', 'ALTER TABLE emergency_events ADD COLUMN repeat_enabled INTEGER NOT NULL DEFAULT 1;'],
+      ['repeat_interval_seconds', 'ALTER TABLE emergency_events ADD COLUMN repeat_interval_seconds INTEGER NOT NULL DEFAULT 60;'],
+      ['emergency_volume', 'ALTER TABLE emergency_events ADD COLUMN emergency_volume INTEGER NOT NULL DEFAULT 100;'],
+      ['version', 'ALTER TABLE emergency_events ADD COLUMN version INTEGER NOT NULL DEFAULT 1;'],
+      ['voice_stopped', 'ALTER TABLE emergency_events ADD COLUMN voice_stopped INTEGER NOT NULL DEFAULT 0;'],
+    ];
+    for (const [colName, sql] of emergAlterStatements) {
+      if (!existingEmergCols.has(colName)) {
+        sqlite.exec(sql);
+      }
+    }
+  } catch (e: any) {
+    console.error('Error migrating emergency_events voice columns:', e.message);
   }
 
   // One-time, idempotent backfill: copy description values starting with "Dr" into empty doctor_name
@@ -590,6 +668,73 @@ export function initDatabaseSchema() {
     }
   } catch (e: any) {
     console.error('Error migrating floors:', e.message);
+  }
+
+  // Safe additive migration: backfill missing page/tab/view dependencies for existing users
+  try {
+    const permMigrateDone = sqlite
+      .prepare("SELECT 1 FROM schema_migrations WHERE id = 'USER_PERMISSIONS_DEPENDENCY_BACKFILL_V1'")
+      .get();
+
+    if (!permMigrateDone) {
+      const users = sqlite
+        .prepare('SELECT id, email, permissions_version, permissions_json FROM users')
+        .all() as Array<{
+        id: string;
+        email: string;
+        permissions_version: number;
+        permissions_json: string;
+      }>;
+
+      let totalUpdated = 0;
+      const now = new Date().toISOString();
+      const updateStmt = sqlite.prepare(
+        'UPDATE users SET permissions_json = ?, permissions_version = permissions_version + 1, updated_at = ? WHERE id = ?'
+      );
+
+      const permMigrateTx = sqlite.transaction(() => {
+        for (const u of users) {
+          let raw: any;
+          try {
+            raw = JSON.parse(u.permissions_json);
+          } catch {
+            continue;
+          }
+          const original = normalizePermissions(raw);
+          const enforced = enforcePermissionDependencies(original);
+
+          const addedKeys: string[] = [];
+          for (const entry of PERMISSION_REGISTRY) {
+            if (!getPermValue(original, entry.key) && getPermValue(enforced, entry.key)) {
+              addedKeys.push(entry.key);
+            }
+          }
+
+          if (addedKeys.length > 0) {
+            updateStmt.run(JSON.stringify(enforced), now, u.id);
+            totalUpdated++;
+            console.log(
+              `[Migration] Backfilled missing dependencies for user ${u.id} (${u.email}): added [${addedKeys.join(', ')}]`
+            );
+          }
+        }
+
+        sqlite
+          .prepare(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES ('USER_PERMISSIONS_DEPENDENCY_BACKFILL_V1', ?)"
+          )
+          .run(now);
+      });
+
+      permMigrateTx();
+      if (totalUpdated === 0) {
+        console.log('[Migration] All existing users have complete permission dependencies. No backfill needed.');
+      } else {
+        console.log(`[Migration] Completed permission dependency backfill for ${totalUpdated} user(s).`);
+      }
+    }
+  } catch (e: any) {
+    console.error('Error migrating user permissions:', e.message);
   }
 }
 

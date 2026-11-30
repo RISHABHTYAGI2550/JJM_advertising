@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../core/config/app_config.dart';
 import '../../core/network/api_service.dart';
 import '../../core/storage/storage_service.dart';
 import '../../core/websocket/socket_service.dart';
@@ -7,7 +8,9 @@ import '../../models/display_models.dart';
 import '../display/display_engine.dart';
 
 class PairingView extends StatefulWidget {
-  const PairingView({super.key});
+  final String? noticeMessage;
+
+  const PairingView({super.key, this.noticeMessage});
 
   @override
   State<PairingView> createState() => _PairingViewState();
@@ -21,6 +24,9 @@ class _PairingViewState extends State<PairingView> {
   String _hospitalBranch = "DIGITAL SIGNAGE & QUEUE DISPLAY PLAYER";
   bool _isServerConnected = false;
   bool _isRetrying = false; // Guard: prevent concurrent background retries
+  bool _isNavigatingToDisplay = false;
+  int _retryBackoffSeconds = 3;
+  int? _socketSessionToken;
   Timer? _refreshTimer;
   Timer? _autoRetryTimer;
 
@@ -35,19 +41,26 @@ class _PairingViewState extends State<PairingView> {
   void initState() {
     super.initState();
     _initPairing();
-    // Auto-retry in background every 3 seconds if not connected yet
-    _autoRetryTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if ((_pairingCode == "------" || !_isServerConnected) && mounted) {
-        _silentBackgroundRetry();
-      }
-    });
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
     _autoRetryTimer?.cancel();
+    SocketService.disconnect(onlyIfSessionToken: _socketSessionToken);
     super.dispose();
+  }
+
+  void _scheduleBackgroundRetry() {
+    _autoRetryTimer?.cancel();
+    if (!mounted || (_isServerConnected && _pairingCode != "------")) return;
+    final delaySec = _retryBackoffSeconds;
+    _retryBackoffSeconds = (_retryBackoffSeconds * 2).clamp(3, 30);
+    _autoRetryTimer = Timer(Duration(seconds: delaySec), () {
+      if ((_pairingCode == "------" || !_isServerConnected) && mounted) {
+        _silentBackgroundRetry();
+      }
+    });
   }
 
   Future<void> _silentBackgroundRetry() async {
@@ -57,6 +70,7 @@ class _PairingViewState extends State<PairingView> {
     try {
       final session = await ApiService.requestPairingSession();
       if (session != null && session['pairingCode'] != null && mounted) {
+        _retryBackoffSeconds = 3;
         final publicSettings = await ApiService.fetchPublicSettings();
         if (publicSettings != null && mounted) {
           setState(() {
@@ -68,22 +82,35 @@ class _PairingViewState extends State<PairingView> {
                 : _hospitalBranch;
           });
         }
-        _applyPairingSession(session);
+        await _applyPairingSession(session);
+      } else if (mounted) {
+        setState(() {
+          _isServerConnected = false;
+          _statusMessage =
+              "Unable to reach ${AppConfig.defaultBackendUrl}. Retrying in ${_retryBackoffSeconds}s...";
+        });
+        _scheduleBackgroundRetry();
       }
     } finally {
       _isRetrying = false;
     }
   }
 
-  Future<void> _initPairing() async {
+  Future<void> _initPairing({bool resetBackoff = false}) async {
+    if (resetBackoff) {
+      _retryBackoffSeconds = 3;
+    }
+    _autoRetryTimer?.cancel();
+    if (!mounted) return;
     setState(() {
       _isLoading = true;
-      _statusMessage = "Connecting to JJM Hospital Server...";
+      _statusMessage = "Connecting to ${AppConfig.defaultBackendUrl}...";
     });
 
     final session = await ApiService.requestPairingSession();
 
     if (session != null && session['pairingCode'] != null) {
+      _retryBackoffSeconds = 3;
       final publicSettings = await ApiService.fetchPublicSettings();
       if (mounted) {
         if (publicSettings != null) {
@@ -96,20 +123,22 @@ class _PairingViewState extends State<PairingView> {
                 : _hospitalBranch;
           });
         }
-        _applyPairingSession(session);
+        await _applyPairingSession(session);
       }
     } else {
       if (mounted) {
         setState(() {
           _isLoading = false;
           _isServerConnected = false;
-          _statusMessage = "Auto-discovering server on hospital network... Retrying automatically.";
+          _statusMessage =
+              "Cannot reach ${AppConfig.defaultBackendUrl}. Retrying in ${_retryBackoffSeconds}s...";
         });
+        _scheduleBackgroundRetry();
       }
     }
   }
 
-  void _applyPairingSession(Map<String, dynamic> session) {
+  Future<void> _applyPairingSession(Map<String, dynamic> session) async {
     final code = session['pairingCode'].toString();
     setState(() {
       _pairingCode = code;
@@ -119,10 +148,15 @@ class _PairingViewState extends State<PairingView> {
     });
 
     // Connect socket to listen for immediate pairing event
-    SocketService.init(
+    final token = await SocketService.init(
       pairingCode: code,
       onPaired: (data) async {
+        if (_isNavigatingToDisplay || !mounted) return;
         if (data['screen'] != null && data['deviceToken'] != null) {
+          _isNavigatingToDisplay = true;
+          _refreshTimer?.cancel();
+          _autoRetryTimer?.cancel();
+
           final screenId = data['screen']['id'];
           final token = data['deviceToken'];
           await StorageService.saveCredentials(screenId: screenId, deviceToken: token);
@@ -132,6 +166,8 @@ class _PairingViewState extends State<PairingView> {
             config = ResolvedConfig.fromJson(data['config']);
             await StorageService.saveCachedConfig(config);
           }
+
+          SocketService.disconnect(onlyIfSessionToken: _socketSessionToken);
 
           if (mounted) {
             Navigator.of(context).pushReplacement(
@@ -143,6 +179,12 @@ class _PairingViewState extends State<PairingView> {
         }
       },
     );
+
+    if (!mounted) {
+      SocketService.disconnect(onlyIfSessionToken: token);
+      return;
+    }
+    _socketSessionToken = token;
 
     // Auto-refresh pairing code every 14 minutes
     _refreshTimer?.cancel();
@@ -267,6 +309,45 @@ class _PairingViewState extends State<PairingView> {
                     ),
                     child: Column(
                       children: [
+                        if (widget.noticeMessage != null && widget.noticeMessage!.trim().isNotEmpty) ...[
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            margin: const EdgeInsets.only(bottom: 14),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 1),
+                                  child: Icon(
+                                    Icons.info_outline_rounded,
+                                    color: Color(0xFFFCD34D),
+                                    size: 18,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    widget.noticeMessage!,
+                                    style: const TextStyle(
+                                      color: Color(0xFFFDE68A),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const Text(
                           "SCREEN PAIRING CODE",
                           style: TextStyle(
@@ -359,9 +440,15 @@ class _PairingViewState extends State<PairingView> {
 
                   // Refresh Button (No server configuration inputs)
                   TextButton.icon(
-                    onPressed: _initPairing,
+                    onPressed: () => _initPairing(resetBackoff: true),
                     icon: const Icon(Icons.refresh_rounded, color: Color(0xFF9D9AA8), size: 18),
                     label: const Text("Re-check Server", style: TextStyle(color: Color(0xFF9D9AA8))),
+                  ),
+
+                  const SizedBox(height: 4),
+                  Text(
+                    "${AppConfig.defaultBackendUrl}  •  v${AppConfig.appVersion}",
+                    style: const TextStyle(color: Color(0xFF6B6582), fontSize: 11),
                   ),
                 ],
               ),

@@ -93,6 +93,7 @@ export function createDefaultDenyPermissions(): UserPermissions {
         targetScopeControls: false,
         durationAndLanguageControls: false,
         audioControls: false,
+        speakStopVoice: false,
         viewHistory: false,
       },
       screens: {
@@ -118,6 +119,12 @@ export function createDefaultDenyPermissions(): UserPermissions {
         cmdMinimizeApp: false,
         cmdBringToFront: false,
         perScreenEmergency: false,
+        controlSound: false,
+        controlSoundAllTvs: false,
+        speakTemplate: false,
+        manageAutoSpeak: false,
+        makeAnnouncement: false,
+        announceAllTvs: false,
         viewCommandHistory: false,
         openPublicDisplayLink: false,
         openHmsLink: false,
@@ -364,7 +371,7 @@ export const PERMISSION_REGISTRY: PermissionRegistryEntry[] = [
   entry('actions.floors.reorder', 'floorOverview', 'Floor Overview', 'Floor Structure Actions', 'action', 'Reorder Floors', 'Change the up/down sort order of hospital floors.', { hospitalWide: true, dependencies: ['innerTabs.floorOverview.manageFloors'], apiRoutes: ['PUT /api/floors/reorder'] }),
   entry('actions.floors.delete', 'floorOverview', 'Floor Overview', 'Floor Structure Actions', 'action', 'Delete Floor', 'Delete floors and optionally reassign departments across floors.', { hospitalWide: true, dependencies: ['innerTabs.floorOverview.manageFloors'], apiRoutes: ['DELETE /api/floors/:id'] }),
   entry('actions.floors.inlineChangeDepartmentFloor', 'floorOverview', 'Floor Overview', 'Department Assignment', 'action', 'Move Department to Another Floor', 'Change a department floor inline from the Edit Departments tab.', { dependencies: ['innerTabs.floorOverview.editDepartments', 'actions.departments.changeFloor'], recommendedScope: 'departments', apiRoutes: ['PATCH /api/departments/:id'] }),
-  entry('actions.floors.editDepartmentBtn', 'floorOverview', 'Floor Overview', 'Department Assignment', 'action', 'Edit Department Modal Button', 'Open the full department form modal from Floor Overview.', { dependencies: ['tabs.floorOverview'], recommendedScope: 'departments', apiRoutes: ['PATCH /api/departments/:id'] }),
+  entry('actions.floors.editDepartmentBtn', 'floorOverview', 'Floor Overview', 'Department Assignment', 'action', 'Edit Department Modal Button', 'Open the full department form modal from Floor Overview.', { dependencies: ['innerTabs.floorOverview.editDepartments', 'actions.departments.editBasicInfo'], recommendedScope: 'departments', apiRoutes: ['PATCH /api/departments/:id'] }),
 
   // Emergency
   entry('tabs.emergency', 'emergency', 'Emergency Announcements', 'Page View', 'tab', 'View Emergency Page', 'Access the Emergency Broadcast Center.', { apiRoutes: ['GET /api/emergency'] }),
@@ -375,7 +382,8 @@ export const PERMISSION_REGISTRY: PermissionRegistryEntry[] = [
   entry('actions.emergency.severityControls', 'emergency', 'Emergency Announcements', 'Broadcast Form Controls', 'action', 'Severity & Display Mode Controls', 'Select Critical / Warning / Info severity and takeover mode.', { dependencies: ['tabs.emergency'] }),
   entry('actions.emergency.targetScopeControls', 'emergency', 'Emergency Announcements', 'Broadcast Form Controls', 'action', 'Target Scope Selector Controls', 'Choose and filter target departments or screens before broadcasting.', { dependencies: ['tabs.emergency'] }),
   entry('actions.emergency.durationAndLanguageControls', 'emergency', 'Emergency Announcements', 'Broadcast Form Controls', 'action', 'Message, Templates & Duration Controls', 'Customize Hindi/English title, message, quick templates, and expiry duration.', { dependencies: ['tabs.emergency'] }),
-  entry('actions.emergency.audioControls', 'emergency', 'Emergency Announcements', 'Broadcast Form Controls', 'action', 'Emergency Siren / Beep Toggle', 'Configure alert chime audio during broadcasts.', { dependencies: ['tabs.emergency'] }),
+  entry('actions.emergency.audioControls', 'emergency', 'Emergency Announcements', 'Broadcast Form Controls', 'action', 'Emergency Siren / Audio Controls', 'Configure alert chime, TTS voice options, and emergency volume during broadcasts.', { dependencies: ['tabs.emergency'] }),
+  entry('actions.emergency.speakStopVoice', 'emergency', 'Emergency Announcements', 'Voice Controls', 'action', 'Speak / Stop Emergency Voice', 'Trigger Speak Now, Stop Voice, Resume Voice, or adjust repeat interval on an active emergency.', { dependencies: ['tabs.emergency'], apiRoutes: ['POST /api/emergency/speak-now', 'POST /api/emergency/stop-voice', 'POST /api/emergency/resume-voice', 'POST /api/emergency/repeat-interval'] }),
   entry('actions.emergency.viewHistory', 'emergency', 'Emergency Announcements', 'History', 'action', 'View Scoped Emergency History', 'Inspect past emergency broadcasts touching accessible targets.', { dependencies: ['tabs.emergency'], apiRoutes: ['GET /api/emergency/history'] }),
 
   // Screens
@@ -393,6 +401,12 @@ export const PERMISSION_REGISTRY: PermissionRegistryEntry[] = [
   entry('actions.screens.editPlaybackOverride', 'screens', 'Screens & TVs', 'Field Groups', 'action', 'Edit Playlist & Playback Override', 'Assign a playlist or force queue/ad playback override on a screen.', { dependencies: ['actions.screens.viewDetail'], recommendedScope: 'screens', apiRoutes: ['PATCH /api/screens/:id'] }),
   entry('actions.screens.togglePause', 'screens', 'Screens & TVs', 'Playback Controls', 'action', 'Pause / Resume TV Playback', 'Temporarily pause or resume display playback.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/toggle-pause'] }),
   entry('actions.screens.togglePower', 'screens', 'Screens & TVs', 'Playback Controls', 'action', 'Power On / Off TV', 'Switch display standby power state.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/power'] }),
+  entry('actions.screens.controlSound', 'screens', 'Screens & TVs', 'Playback Controls', 'action', 'Control TV Volume / Mute', 'Adjust volume slider and mute/unmute screens within assigned data scope.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/sound', 'POST /api/departments/:id/sound', 'POST /api/floors/:id/sound'] }),
+  entry('actions.screens.controlSoundAllTvs', 'screens', 'Screens & TVs', 'Playback Controls', 'action', 'Control Sound on ALL TVs', 'Hospital-wide remote volume and mute control across all hospital TVs.', { hospitalWide: true, dependencies: ['tabs.screens', 'actions.screens.controlSound'], apiRoutes: ['POST /api/screens/bulk/sound'] }),
+  entry('actions.screens.speakTemplate', 'screens', 'Screens & TVs', 'Voice & Announcements', 'action', 'Speak / Stop Notice Template', 'Live speak or stop doctor notice templates and preview/edit notice speech texts.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/speak', 'POST /api/screens/:id/stop-speech', 'POST /api/departments/:id/speak-notice', 'POST /api/departments/:id/stop-notice', 'POST /api/floors/:id/speak-notice', 'POST /api/floors/:id/stop-notice', 'GET /api/departments/:id/notice-speech', 'POST /api/departments/:id/notice-speech'] }),
+  entry('actions.screens.manageAutoSpeak', 'screens', 'Screens & TVs', 'Voice & Announcements', 'action', 'Manage TV Auto-Speak Settings', 'Configure per-TV auto-speak repeat timer, ON/OFF status, and language.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/auto-speak', 'POST /api/screens/bulk/auto-speak'] }),
+  entry('actions.screens.makeAnnouncement', 'screens', 'Screens & TVs', 'Voice & Announcements', 'action', 'Make Custom Announcement', 'Type and broadcast live custom voice announcements to permitted screens.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/announcements'] }),
+  entry('actions.screens.announceAllTvs', 'screens', 'Screens & TVs', 'Voice & Announcements', 'action', 'Announce / Change Voice on ALL TVs', 'Hospital-wide permission required in addition to make announcement or change voice across all hospital TVs.', { hospitalWide: true, dependencies: ['tabs.screens', 'actions.screens.makeAnnouncement'], apiRoutes: ['POST /api/screens/announcements'] }),
   entry('actions.screens.cmdSync', 'screens', 'Screens & TVs', 'Remote Commands', 'action', 'Command: Sync Config', 'Push immediate config sync packet to a screen.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/sync', 'POST /api/screens/:id/refresh', 'POST /api/screens/:id/command'] }),
   entry('actions.screens.cmdReloadQueue', 'screens', 'Screens & TVs', 'Remote Commands', 'action', 'Command: Reload Queue', 'Reload the doctor queue WebView on the TV.', { dependencies: ['tabs.screens'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/reload-queue', 'POST /api/screens/:id/command'] }),
   entry('actions.screens.cmdPlayQueue', 'screens', 'Screens & TVs', 'Remote Commands', 'action', 'Command: Switch to Queue', 'Switch a TV immediately to its OPD queue.', { dependencies: ['actions.screens.viewDetail'], recommendedScope: 'screens', apiRoutes: ['POST /api/screens/:id/command'] }),
@@ -455,16 +469,16 @@ export const PERMISSION_REGISTRY: PermissionRegistryEntry[] = [
   entry('innerTabs.campaigns.scheduled', 'campaigns', 'Campaigns & Ads', 'Inner Tabs', 'innerTab', 'Tab: Scheduled Campaigns', 'View scheduled campaigns tab.', { dependencies: ['tabs.campaigns'] }),
   entry('innerTabs.campaigns.paused', 'campaigns', 'Campaigns & Ads', 'Inner Tabs', 'innerTab', 'Tab: Paused Campaigns', 'View paused/draft campaigns tab.', { dependencies: ['tabs.campaigns'] }),
   entry('innerTabs.campaigns.expired', 'campaigns', 'Campaigns & Ads', 'Inner Tabs', 'innerTab', 'Tab: Expired Campaigns', 'View completed/expired campaigns tab.', { dependencies: ['tabs.campaigns'] }),
-  entry('actions.campaigns.create', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Create Campaign', 'Create a new advertising campaign.', { dependencies: ['tabs.campaigns'], apiRoutes: ['POST /api/campaigns'] }),
-  entry('actions.campaigns.edit', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Edit Campaign', 'Modify an accessible campaign (blocked if targeting outside scope).', { dependencies: ['tabs.campaigns'], recommendedScope: 'campaigns', apiRoutes: ['PATCH /api/campaigns/:id'] }),
-  entry('actions.campaigns.togglePause', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Start / Pause Campaign', 'Toggle campaign active/paused status (blocked if targeting outside scope).', { dependencies: ['tabs.campaigns'], recommendedScope: 'campaigns', apiRoutes: ['PATCH /api/campaigns/:id'] }),
-  entry('actions.campaigns.duplicate', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Duplicate Campaign', 'Clone an existing campaign into a new draft.', { dependencies: ['tabs.campaigns', 'actions.campaigns.create'], apiRoutes: ['POST /api/campaigns'] }),
-  entry('actions.campaigns.delete', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Delete Campaign', 'Delete a campaign (blocked if targeting outside scope).', { dependencies: ['tabs.campaigns'], recommendedScope: 'campaigns', apiRoutes: ['DELETE /api/campaigns/:id'] }),
-  entry('actions.campaigns.globalBroadcast', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Instant Broadcast (All TVs)', 'Immediately override all connected hospital screens with an ad.', { hospitalWide: true, dependencies: ['tabs.campaigns'], apiRoutes: ['POST /api/campaigns/broadcast-global'] }),
-  entry('actions.campaigns.targetAllTvs', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: All TVs Globally', 'Allow creating/editing campaigns whose target is global (All TVs).', { hospitalWide: true, dependencies: ['tabs.campaigns'], apiRoutes: ['POST /api/campaigns', 'PATCH /api/campaigns/:id'] }),
-  entry('actions.campaigns.targetDepartments', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: Permitted Departments', 'Allow targeting campaigns to allowed departments.', { dependencies: ['tabs.campaigns'], recommendedScope: 'departments' }),
-  entry('actions.campaigns.targetScreens', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: Permitted Screens', 'Allow targeting campaigns to allowed screens.', { dependencies: ['tabs.campaigns'], recommendedScope: 'screens' }),
-  entry('actions.campaigns.scheduleAndPriorityFields', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Edit Duration, Interval & Priority', 'Adjust display duration, interval timing, and campaign priority.', { dependencies: ['tabs.campaigns'] }),
+  entry('actions.campaigns.create', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Create Campaign', 'Create a new advertising campaign.', { dependencies: ['innerTabs.campaigns.active'], apiRoutes: ['POST /api/campaigns'] }),
+  entry('actions.campaigns.edit', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Edit Campaign', 'Modify an accessible campaign (blocked if targeting outside scope).', { dependencies: ['innerTabs.campaigns.active'], recommendedScope: 'campaigns', apiRoutes: ['PATCH /api/campaigns/:id'] }),
+  entry('actions.campaigns.togglePause', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Start / Pause Campaign', 'Toggle campaign active/paused status (blocked if targeting outside scope).', { dependencies: ['innerTabs.campaigns.active'], recommendedScope: 'campaigns', apiRoutes: ['PATCH /api/campaigns/:id'] }),
+  entry('actions.campaigns.duplicate', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Duplicate Campaign', 'Clone an existing campaign into a new draft.', { dependencies: ['innerTabs.campaigns.active', 'actions.campaigns.create'], apiRoutes: ['POST /api/campaigns'] }),
+  entry('actions.campaigns.delete', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Delete Campaign', 'Delete a campaign (blocked if targeting outside scope).', { dependencies: ['innerTabs.campaigns.active'], recommendedScope: 'campaigns', apiRoutes: ['DELETE /api/campaigns/:id'] }),
+  entry('actions.campaigns.globalBroadcast', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Instant Broadcast (All TVs)', 'Immediately override all connected hospital screens with an ad.', { hospitalWide: true, dependencies: ['innerTabs.campaigns.active'], apiRoutes: ['POST /api/campaigns/broadcast-global'] }),
+  entry('actions.campaigns.targetAllTvs', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: All TVs Globally', 'Allow creating/editing campaigns whose target is global (All TVs).', { hospitalWide: true, dependencies: ['innerTabs.campaigns.active'], apiRoutes: ['POST /api/campaigns', 'PATCH /api/campaigns/:id'] }),
+  entry('actions.campaigns.targetDepartments', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: Permitted Departments', 'Allow targeting campaigns to allowed departments.', { dependencies: ['innerTabs.campaigns.active'], recommendedScope: 'departments' }),
+  entry('actions.campaigns.targetScreens', 'campaigns', 'Campaigns & Ads', 'Global / Target Scopes', 'action', 'Target Scope: Permitted Screens', 'Allow targeting campaigns to allowed screens.', { dependencies: ['innerTabs.campaigns.active'], recommendedScope: 'screens' }),
+  entry('actions.campaigns.scheduleAndPriorityFields', 'campaigns', 'Campaigns & Ads', 'Campaign Actions', 'action', 'Edit Duration, Interval & Priority', 'Adjust display duration, interval timing, and campaign priority.', { dependencies: ['innerTabs.campaigns.active'] }),
 
   // Audit Logs
   entry('tabs.audit', 'audit', 'Audit Logs', 'Page View', 'tab', 'View Audit Logs Page', 'View scoped audit history matching accessible hospital entities.', { apiRoutes: ['GET /api/audit-logs'] }),
@@ -493,7 +507,10 @@ export const PERMISSION_MAP = new Map(PERMISSION_REGISTRY.map((r) => [r.key, r])
 /**
  * Resolves cascading dependency logic when applying or verifying permissions:
  * - If turning ON key X, turns ON its dependencies recursively.
+ * - Ticking a page that has inner tabs, when none is on, also ticks the first inner tab.
+ * - Ticking only the Dashboard page also ticks "View KPI Stat Blocks".
  * - If turning OFF key X, turns OFF any keys that depend on X recursively.
+ * - If all inner tabs of a page are off, the page tab turns off.
  */
 export function applyPermissionToggleWithDependencies(
   perms: UserPermissions,
@@ -513,6 +530,28 @@ export function applyPermissionToggleWithDependencies(
         queue.push(parentDep);
       }
     }
+
+    // Page-level essentials when enabling a page
+    if (key === 'tabs.floorOverview') {
+      const f = next.innerTabs.floorOverview;
+      if (!f.overview && !f.manageFloors && !f.editDepartments) {
+        next = setPermValue(next, 'innerTabs.floorOverview.overview', true);
+      }
+    } else if (key === 'tabs.campaigns') {
+      const c = next.innerTabs.campaigns;
+      if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+        next = setPermValue(next, 'innerTabs.campaigns.active', true);
+      }
+    } else if (key === 'tabs.settings') {
+      const s = next.innerTabs.settings;
+      if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+        next = setPermValue(next, 'innerTabs.settings.general', true);
+      }
+    } else if (key === 'tabs.dashboard') {
+      if (!next.actions.dashboard.viewKpis) {
+        next = setPermValue(next, 'actions.dashboard.viewKpis', true);
+      }
+    }
   } else {
     let changed = true;
     while (changed) {
@@ -526,8 +565,122 @@ export function applyPermissionToggleWithDependencies(
           }
         }
       }
+
+      // Untick page tab if all inner tabs or widgets were unticked
+      if (next.tabs.floorOverview) {
+        const f = next.innerTabs.floorOverview;
+        if (!f.overview && !f.manageFloors && !f.editDepartments) {
+          next = setPermValue(next, 'tabs.floorOverview', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.campaigns) {
+        const c = next.innerTabs.campaigns;
+        if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+          next = setPermValue(next, 'tabs.campaigns', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.settings) {
+        const s = next.innerTabs.settings;
+        if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+          next = setPermValue(next, 'tabs.settings', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.dashboard) {
+        const anyDashAction = Object.values(next.actions.dashboard).some(Boolean);
+        if (!anyDashAction) {
+          next = setPermValue(next, 'tabs.dashboard', false);
+          changed = true;
+        }
+      }
     }
   }
+  return next;
+}
+
+/**
+ * Enforces canonical dependency integrity across a complete UserPermissions object.
+ * Used on user create, user update, and database backfill migrations.
+ */
+export function enforcePermissionDependencies(perms: UserPermissions): UserPermissions {
+  let next = normalizePermissions(perms);
+
+  // 1. Cascade dependencies for all enabled keys
+  for (const entryItem of PERMISSION_REGISTRY) {
+    if (getPermValue(next, entryItem.key)) {
+      const queue = [...entryItem.dependencies];
+      const visited = new Set<string>([entryItem.key]);
+      while (queue.length > 0) {
+        const depKey = queue.shift()!;
+        if (visited.has(depKey)) continue;
+        visited.add(depKey);
+        next = setPermValue(next, depKey, true);
+        for (const parentDep of PERMISSION_MAP.get(depKey)?.dependencies || []) {
+          queue.push(parentDep);
+        }
+      }
+    }
+  }
+
+  // 2. Page essentials
+  if (next.tabs.floorOverview) {
+    const f = next.innerTabs.floorOverview;
+    if (!f.overview && !f.manageFloors && !f.editDepartments) {
+      next.innerTabs.floorOverview.overview = true;
+    }
+  }
+  if (next.tabs.campaigns) {
+    const c = next.innerTabs.campaigns;
+    if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+      next.innerTabs.campaigns.active = true;
+    }
+  }
+  if (next.tabs.settings) {
+    const s = next.innerTabs.settings;
+    if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+      next.innerTabs.settings.general = true;
+    }
+  }
+  if (next.tabs.dashboard) {
+    const anyDash = Object.values(next.actions.dashboard).some(Boolean);
+    if (!anyDash || !next.actions.dashboard.viewKpis) {
+      next.actions.dashboard.viewKpis = true;
+    }
+  }
+
+  // 3. Untick broken dependants
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const entryItem of PERMISSION_REGISTRY) {
+      if (getPermValue(next, entryItem.key)) {
+        const broken = entryItem.dependencies.some((d) => !getPermValue(next, d));
+        if (broken) {
+          next = setPermValue(next, entryItem.key, false);
+          changed = true;
+        }
+      }
+    }
+    if (next.tabs.floorOverview && !next.innerTabs.floorOverview.overview && !next.innerTabs.floorOverview.manageFloors && !next.innerTabs.floorOverview.editDepartments) {
+      next.tabs.floorOverview = false;
+      changed = true;
+    }
+    if (next.tabs.campaigns && !next.innerTabs.campaigns.active && !next.innerTabs.campaigns.scheduled && !next.innerTabs.campaigns.paused && !next.innerTabs.campaigns.expired) {
+      next.tabs.campaigns = false;
+      changed = true;
+    }
+    if (next.tabs.settings && !next.innerTabs.settings.general && !next.innerTabs.settings.hospital && !next.innerTabs.settings.tv && !next.innerTabs.settings.queue && !next.innerTabs.settings.network && !next.innerTabs.settings.notifications) {
+      next.tabs.settings = false;
+      changed = true;
+    }
+    if (next.tabs.dashboard && !Object.values(next.actions.dashboard).some(Boolean)) {
+      next.tabs.dashboard = false;
+      changed = true;
+    }
+  }
+
   return next;
 }
 
@@ -1073,6 +1226,57 @@ export function canDismissEmergencyAnnouncement(
     allowed: false,
     reason: 'You do not have permission to dismiss active emergencies.',
   };
+}
+
+export function canControlEmergencyVoice(
+  p: AuthPrincipal,
+  announcement: EmergencyAnnouncement,
+  allScreens: Screen[]
+): { allowed: boolean; reason?: string } {
+  if (p.isSuperAdmin) return { allowed: true };
+
+  if (!p.permissions.actions.emergency.speakStopVoice) {
+    return {
+      allowed: false,
+      reason: 'You do not have permission to control emergency voice (speak/stop/resume/repeat).',
+    };
+  }
+
+  const isGlobal =
+    announcement.targetType === 'ALL' ||
+    (Array.isArray(announcement.targetIds) && announcement.targetIds.some((t) => t.toUpperCase() === 'ALL'));
+
+  if (isGlobal) {
+    if (!p.permissions.actions.emergency.broadcastAllTvs && !p.permissions.actions.emergency.dismissAll) {
+      return {
+        allowed: false,
+        reason: 'Controlling voice on a hospital-wide emergency requires "Broadcast Emergency to ALL TVs" or "Dismiss Hospital-Wide Emergency".',
+      };
+    }
+    return { allowed: true };
+  }
+
+  const targets = announcement.targetIds || [];
+  let touchesOutside = false;
+  if (announcement.targetType === 'DEPARTMENT') {
+    touchesOutside = targets.some((did) => !hasDepartmentAccess(p, did));
+  } else if (announcement.targetType === 'SCREEN') {
+    touchesOutside = targets.some((sid) => {
+      const scr = allScreens.find((s) => s.id === sid) || null;
+      return !hasScreenAccess(p, scr, sid);
+    });
+  }
+
+  if (touchesOutside) {
+    if (!p.permissions.actions.emergency.broadcastAllTvs && !p.permissions.actions.emergency.dismissAll) {
+      return {
+        allowed: false,
+        reason: 'This emergency targets screens/departments outside your data scope. Voice control requires hospital-wide emergency permission.',
+      };
+    }
+  }
+
+  return { allowed: true };
 }
 
 export function filterAuditLogsForUser(

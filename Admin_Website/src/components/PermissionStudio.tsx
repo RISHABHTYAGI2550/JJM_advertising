@@ -146,6 +146,9 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
     campaigns: '',
   });
 
+  const [cascadeNotice, setCascadeNotice] = useState<{ type: 'on' | 'off'; text: string } | null>(null);
+  const [emptyScopeWarningModal, setEmptyScopeWarningModal] = useState<string[] | null>(null);
+
   useEffect(() => {
     setDraft(normalizedSaved);
     setSaveFeedback(null);
@@ -184,11 +187,31 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
 
   const handleToggleKey = (key: string, nextVal: boolean) => {
     setSaveFeedback(null);
-    setDraft((prev) => togglePermissionWithDependencies(prev, registry, key, nextVal));
+    setDraft((prev) => {
+      const next = togglePermissionWithDependencies(prev, registry, key, nextVal);
+      const turnedOn: string[] = [];
+      const turnedOff: string[] = [];
+      for (const entry of registry) {
+        if (entry.key === key) continue;
+        const wasOn = getPermPath(prev, entry.key);
+        const isOn = getPermPath(next, entry.key);
+        if (!wasOn && isOn) turnedOn.push(entry.label);
+        if (wasOn && !isOn) turnedOff.push(entry.label);
+      }
+      if (turnedOn.length > 0) {
+        setCascadeNotice({ type: 'on', text: `Also turned on: ${turnedOn.join(', ')}` });
+      } else if (turnedOff.length > 0) {
+        setCascadeNotice({ type: 'off', text: `Also turned off: ${turnedOff.join(', ')}` });
+      } else {
+        setCascadeNotice(null);
+      }
+      return next;
+    });
   };
 
   const handleGroupToggleAll = (groupEntries: PermissionRegistryEntry[], enable: boolean) => {
     setSaveFeedback(null);
+    setCascadeNotice(null);
     setDraft((prev) => {
       let next = prev;
       // Enable tabs/innerTabs first or cascade actions neatly
@@ -204,26 +227,26 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
 
   const handleApplyBlank = () => {
     setSaveFeedback(null);
-    setDraft(createDefaultDenyPermissions());
+    setCascadeNotice(null);
+    const clearData = window.confirm(
+      'Resetting to Blank permissions.\n\nDo you also want to clear Data Access (departments, screens, media, playlists, campaigns)?\n\n• Click OK to clear Data Access too\n• Click Cancel to keep current Data Access'
+    );
+    setDraft((prev) => ({
+      ...createDefaultDenyPermissions(),
+      scopes: clearData ? createDefaultDenyPermissions().scopes : prev.scopes,
+    }));
   };
 
   const handleApplyTemplate = (templateId: string) => {
     const tpl = templates.find((t) => t.id === templateId);
     if (!tpl) return;
     setSaveFeedback(null);
-    // Copy feature + innerTab permissions at apply time; keep scopes reset/unchanged? User said:
-    // "Templates grant no item access by themselves: the SA must choose departments and items."
+    setCascadeNotice(null);
     const copied = normalizePermissions(tpl.permissions);
-    setDraft({
+    setDraft((prev) => ({
       ...copied,
-      scopes: {
-        departments: { mode: 'none', all: false, ids: [] },
-        screens: { mode: 'none', all: false, ids: [] },
-        media: { mode: 'none', all: false, ids: [] },
-        playlists: { mode: 'none', all: false, ids: [] },
-        campaigns: { mode: 'none', all: false, ids: [] },
-      },
-    });
+      scopes: prev.scopes, // Apply Template preserves current Data Access!
+    }));
   };
 
   const handleCopyFromUser = () => {
@@ -275,7 +298,7 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
     });
   };
 
-  const handleSave = async () => {
+  const executeSave = async () => {
     setSaving(true);
     setSaveFeedback(null);
     try {
@@ -300,6 +323,35 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSave = () => {
+    const criticalEmptyWarnings: string[] = [];
+    if (
+      (draft.tabs.departments ||
+        (draft.tabs.floorOverview &&
+          (draft.innerTabs.floorOverview.overview || draft.innerTabs.floorOverview.editDepartments))) &&
+      resolvedDataCounts.departments === 0
+    ) {
+      criticalEmptyWarnings.push(
+        'Departments / Floor Overview is enabled, but 0 departments are accessible in Data Access.'
+      );
+    }
+    if (
+      (draft.tabs.screens || draft.tabs.liveFeeds || draft.tabs.reconciliation) &&
+      resolvedDataCounts.screens === 0
+    ) {
+      criticalEmptyWarnings.push(
+        'Screens fleet & monitoring pages are enabled, but 0 screens are accessible in Data Access.'
+      );
+    }
+
+    if (criticalEmptyWarnings.length > 0) {
+      setEmptyScopeWarningModal(criticalEmptyWarnings);
+      return;
+    }
+
+    executeSave();
   };
 
   const nonHospitalEntries = useMemo(
@@ -539,7 +591,16 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
       label: 'Features',
       count: nonHospitalEntries.filter((e) => getPermPath(draft, e.key)).length,
     },
-    { id: 'data', label: 'Data Access' },
+    {
+      id: 'data',
+      label: 'Data Access',
+      count:
+        resolvedDataCounts.departments +
+        resolvedDataCounts.screens +
+        resolvedDataCounts.media +
+        resolvedDataCounts.playlists +
+        resolvedDataCounts.campaigns,
+    },
     {
       id: 'hospital-wide',
       label: 'Hospital-wide',
@@ -824,6 +885,34 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
           }}
         >
           {saveFeedback.text}
+        </div>
+      )}
+
+      {cascadeNotice && (
+        <div
+          style={{
+            padding: '8px 14px',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: cascadeNotice.type === 'on' ? '#EEF8F4' : '#FDF3F3',
+            border: `1px solid ${cascadeNotice.type === 'on' ? '#C2E8D9' : '#F8D7DA'}`,
+            color: cascadeNotice.type === 'on' ? '#146C43' : '#B02A37',
+            fontSize: '12px',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
+          <span>{cascadeNotice.text}</span>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ padding: '2px 6px', fontSize: '13px', color: 'inherit', fontWeight: 700 }}
+            onClick={() => setCascadeNotice(null)}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -1391,6 +1480,72 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Empty Data Access Warning Confirmation Modal */}
+      {emptyScopeWarningModal && (
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 1200 }}
+          onClick={() => setEmptyScopeWarningModal(null)}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: '480px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} color="var(--warning)" />
+                <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--dark)' }}>
+                  Data Access Warning
+                </h3>
+              </div>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <p style={{ fontSize: '13px', color: 'var(--text-main)', margin: 0 }}>
+                This user has access to sections that will appear empty because 0 resources are assigned:
+              </p>
+              <ul style={{ margin: 0, paddingLeft: '20px', fontSize: '12px', color: 'var(--danger)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {emptyScopeWarningModal.map((w, idx) => (
+                  <li key={idx} style={{ lineHeight: 1.4 }}>{w}</li>
+                ))}
+              </ul>
+              <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: 0 }}>
+                You can configure assigned departments and screens now in Data Access, or save anyway.
+              </p>
+            </div>
+            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setEmptyScopeWarningModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setEmptyScopeWarningModal(null);
+                  onSelectEditorTab('data');
+                }}
+              >
+                Go to Data Access
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setEmptyScopeWarningModal(null);
+                  executeSave();
+                }}
+              >
+                Save anyway
+              </button>
             </div>
           </div>
         </div>

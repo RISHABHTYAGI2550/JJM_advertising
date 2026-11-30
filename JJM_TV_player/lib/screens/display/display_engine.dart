@@ -1,11 +1,8 @@
 // ignore_for_file: constant_identifier_names, deprecated_member_use
 import 'dart:async';
-import 'dart:convert';
-import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:video_player/video_player.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -20,6 +17,7 @@ import '../../core/queue/queue_monitor.dart';
 import '../../core/config/app_config.dart';
 import '../../core/native/kiosk_channel.dart';
 import '../../core/schedule/visiting_hours.dart';
+import '../../core/schedule/notice_speech.dart';
 import '../../core/theme/doctor_notice_theme.dart';
 import '../../models/display_models.dart';
 import '../pairing/pairing_view.dart';
@@ -39,7 +37,22 @@ enum DisplayState {
   ERROR,
 }
 
+class TestSirenAudioHooks {
+  final Future<void> Function(double volume) setVolume;
+  final Future<void> Function(String assetPath) playAsset;
+  final Future<void> Function() stop;
+
+  const TestSirenAudioHooks({
+    required this.setVolume,
+    required this.playAsset,
+    required this.stop,
+  });
+}
+
 class DisplayEngine extends StatefulWidget {
+  @visibleForTesting
+  static TestSirenAudioHooks? testAudioHooks;
+
   final String screenId;
   final ResolvedConfig? initialConfig;
 
@@ -61,19 +74,38 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   String? _loadedQueueUrl;
   bool _isCampaignPaused = false;
   bool _isPowerOff = false;
+  int? _desiredVolume;
+  bool _desiredMuted = false;
+  int? _actualVolume;
+  bool? _actualMuted;
+  bool _isVolumeFixed = false;
+  bool _isSystemVolumeLocked = false;
 
   // Controllers & Monitors
   WebViewController? _webViewController;
   VideoPlayerController? _videoController;
   late QueueMonitor _queueMonitor;
   final FlutterTts _flutterTts = FlutterTts();
-  final AudioPlayer _audioPlayer = AudioPlayer();
+  late final AudioPlayer? _audioPlayer =
+      DisplayEngine.testAudioHooks == null ? AudioPlayer() : null;
 
   // Timers
   Timer? _itemTimer;
   Timer? _snapshotTimer;
   Timer? _emergencyAutoDismissTimer;
+  Timer? _emergencyRepeatTimer;
+  String? _activeEmergencyId;
+  int _activeEmergencyVersion = 0;
+  bool _emergencyVoiceStopped = false;
+  bool _isEmergencyAudioPlaying = false;
+  int _emergencyAudioEpoch = 0;
   Timer? _scheduleTimer;
+  Timer? _autoSpeakTimer;
+  Timer? _reconcileRetryTimer;
+  int _reconcileBackoffSeconds = 5;
+  int? _socketSessionToken;
+  bool _isHandlingUnpair = false;
+  bool _isReconciling = false;
   DoctorScheduleEvaluation? _doctorScheduleEval;
   int _clockOffsetMs = 0;
   bool _wasDoctorUnavailable = false;
@@ -83,7 +115,16 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   int _staffExitTapCount = 0;
   DateTime? _staffExitFirstTapAt;
 
-  final GlobalKey _previewContainerKey = GlobalKey();
+  // TTS & Auto-Speech State
+  bool _ttsHindiAvailable = false;
+  bool _ttsEnglishAvailable = false;
+  bool _autoSpeakEnabled = true;
+  int _autoSpeakIntervalMinutes = 5;
+  String _autoSpeakLanguage = 'both';
+  bool _isSpeaking = false;
+  bool _isSpeechStopped = false;
+  Completer<void>? _speechCompleter;
+
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
 
@@ -120,6 +161,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       _refreshDoctorSchedule();
     });
 
+    _setupTtsHandlers();
     _initFSM();
   }
 
@@ -201,6 +243,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     }
 
     _syncSocketDiagnostics();
+    _syncAutoSpeakTimer();
     _checkNightlySoftRestart(correctedUtc);
 
     if (availabilityChanged && _config != null && _currentState != DisplayState.EMERGENCY) {
@@ -315,13 +358,17 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _itemTimer?.cancel();
     _snapshotTimer?.cancel();
     _emergencyAutoDismissTimer?.cancel();
+    _emergencyRepeatTimer?.cancel();
     _scheduleTimer?.cancel();
+    _autoSpeakTimer?.cancel();
+    _reconcileRetryTimer?.cancel();
+    _stopCurrentSpeech();
     _videoController?.dispose();
     _pulseController.dispose();
     _queueMonitor.dispose();
     _flutterTts.stop();
-    _audioPlayer.dispose();
-    SocketService.disconnect();
+    _audioPlayer?.dispose();
+    SocketService.disconnect(onlyIfSessionToken: _socketSessionToken);
     super.dispose();
   }
 
@@ -341,67 +388,281 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _syncSocketDiagnostics(newState);
   }
 
+  Future<Map<String, dynamic>> _applySoundSettings({int? volume, bool? muted}) async {
+    // 1. Save locally for reboot/restart persistence
+    await StorageService.saveSoundSettings(volume: volume, muted: muted);
+
+    // 2. Query hardware fixed state
+    final bool isFixed = await KioskChannel.isVolumeFixed();
+    bool systemLocked = isFixed;
+
+    if (!isFixed) {
+      if (muted != null) {
+        final muteRes = await KioskChannel.setMute(muted);
+        if (muteRes['systemVolumeLocked'] == true) {
+          systemLocked = true;
+        }
+      }
+      if (volume != null) {
+        final volRes = await KioskChannel.setVolume(volume);
+        if (volRes['systemVolumeLocked'] == true) {
+          systemLocked = true;
+        }
+      }
+    }
+
+    _isVolumeFixed = isFixed;
+    _isSystemVolumeLocked = systemLocked;
+    if (volume != null) _desiredVolume = volume;
+    if (muted != null) _desiredMuted = muted;
+
+    final cur = await KioskChannel.getVolume();
+    _actualVolume = cur['volume'] is int ? cur['volume'] as int : _desiredVolume;
+    _actualMuted = cur['muted'] is bool ? cur['muted'] as bool : _desiredMuted;
+
+    _updateAudioPlayerVolumes();
+
+    SocketService.updateDiagnostics(
+      actualVolume: _actualVolume,
+      actualMuted: _actualMuted,
+      isVolumeFixed: _isVolumeFixed || _isSystemVolumeLocked,
+    );
+
+    return {
+      'actualVolume': _actualVolume,
+      'actualMuted': _actualMuted,
+      'isVolumeFixed': _isVolumeFixed,
+      'systemVolumeLocked': _isSystemVolumeLocked,
+    };
+  }
+
+  void _updateAudioPlayerVolumes() {
+    final double appVolumeFactor = _desiredMuted
+        ? 0.0
+        : ((_desiredVolume ?? 100) / 100.0).clamp(0.0, 1.0);
+
+    if (_videoController != null && _videoController!.value.isInitialized) {
+      final playlist = _effectivePlaylist;
+      final currentItem = playlist.isNotEmpty && _currentIndex < playlist.length
+          ? playlist[_currentIndex]
+          : null;
+      final bool campaignMuted = currentItem?.muted ?? false;
+      if (campaignMuted) {
+        _videoController!.setVolume(0.0);
+      } else if (_isSystemVolumeLocked) {
+        _videoController!.setVolume(appVolumeFactor);
+      } else {
+        _videoController!.setVolume(1.0);
+      }
+    }
+
+    _flutterTts.setVolume(appVolumeFactor);
+    _setSirenVolume(appVolumeFactor);
+  }
+
+  void _setSirenVolume(double volume) {
+    final hooks = DisplayEngine.testAudioHooks;
+    if (hooks != null) {
+      hooks.setVolume(volume);
+    } else {
+      _audioPlayer?.setVolume(volume);
+    }
+  }
+
+  Future<void> _stopSirenPlayer() async {
+    final hooks = DisplayEngine.testAudioHooks;
+    if (hooks != null) {
+      await hooks.stop();
+    } else {
+      await _audioPlayer?.stop().catchError((_) {});
+    }
+  }
+
   Future<void> _initFSM() async {
     _transitionTo(DisplayState.BOOT);
     _clockOffsetMs = await StorageService.getClockOffsetMs();
     _refreshDoctorSchedule(triggerRebuild: false);
     _serverBaseUrl = await ApiService.getBaseUrl();
 
+    // Reapply saved remote sound settings across restart / reboot
+    final savedPreEmergency = await StorageService.getPreEmergencySoundState();
+    if (savedPreEmergency != null) {
+      final cached = await StorageService.getCachedConfig();
+      final hasEmerg = cached?.settings['emergencyAnnouncement'] != null;
+      if (!hasEmerg) {
+        await _applySoundSettings(
+          volume: savedPreEmergency['volume'] as int?,
+          muted: savedPreEmergency['muted'] as bool?,
+        );
+        await StorageService.clearPreEmergencySoundState();
+      }
+    }
+
+    final savedSound = await StorageService.getSoundSettings();
+    if (savedSound['volume'] != null || savedSound['muted'] == true) {
+      await _applySoundSettings(
+        volume: savedSound['volume'] as int?,
+        muted: savedSound['muted'] as bool?,
+      );
+    } else {
+      final cur = await KioskChannel.getVolume();
+      _actualVolume = cur['volume'] as int?;
+      _actualMuted = cur['muted'] as bool?;
+      _isVolumeFixed = cur['isVolumeFixed'] == true;
+    }
+
+    // Check installed TTS voices on TV
+    final voices = await KioskChannel.checkTtsVoices();
+    _ttsHindiAvailable = voices['hindi'] == true;
+    _ttsEnglishAvailable = voices['english'] == true;
+
+    // Load saved auto-speak settings
+    final savedAutoSpeak = await StorageService.getAutoSpeakSettings();
+    _autoSpeakEnabled = savedAutoSpeak['enabled'] ?? true;
+    _autoSpeakIntervalMinutes = savedAutoSpeak['intervalMinutes'] ?? 5;
+    _autoSpeakLanguage = savedAutoSpeak['language'] ?? 'both';
+
+    SocketService.updateDiagnostics(
+      actualVolume: _actualVolume,
+      actualMuted: _actualMuted,
+      isVolumeFixed: _isVolumeFixed || _isSystemVolumeLocked,
+      ttsHindiAvailable: _ttsHindiAvailable,
+      ttsEnglishAvailable: _ttsEnglishAvailable,
+    );
+
+    _syncAutoSpeakTimer();
+
     // STAGE 2: AUTHENTICATING
     _transitionTo(DisplayState.AUTHENTICATING);
     final creds = await StorageService.getCredentials();
 
-    await SocketService.init(
+    _bindSocketCallbacks();
+
+    _socketSessionToken = await SocketService.init(
       screenId: widget.screenId,
       deviceToken: creds?['deviceToken'],
       appliedConfigVersion: _config?.configVersion ?? 0,
       mediaManifestVersion: _config?.mediaManifestVersion ?? 1,
     );
 
-    _bindSocketCallbacks();
-
     // STAGE 3: SYNCING (Authoritative REST State Reconciliation)
     await _reconcileAuthoritativeState();
   }
 
+  void _scheduleReconcileRetryWithBackoff() {
+    if (_isHandlingUnpair || !mounted) return;
+    _reconcileRetryTimer?.cancel();
+    final delay = _reconcileBackoffSeconds;
+    _reconcileBackoffSeconds = (_reconcileBackoffSeconds * 2).clamp(5, 60);
+    _reconcileRetryTimer = Timer(Duration(seconds: delay), () {
+      if (mounted && !_isHandlingUnpair) {
+        _reconcileAuthoritativeState();
+      }
+    });
+  }
+
+  Future<void> _handleUnknownPairing([String? reason]) async {
+    if (_isHandlingUnpair) return;
+    _isHandlingUnpair = true;
+
+    _reconcileRetryTimer?.cancel();
+    _reconcileRetryTimer = null;
+    _itemTimer?.cancel();
+    _itemTimer = null;
+    _snapshotTimer?.cancel();
+    _snapshotTimer = null;
+    _scheduleTimer?.cancel();
+    _scheduleTimer = null;
+    _autoSpeakTimer?.cancel();
+    _autoSpeakTimer = null;
+    _emergencyAutoDismissTimer?.cancel();
+    _emergencyAutoDismissTimer = null;
+    _emergencyRepeatTimer?.cancel();
+    _emergencyRepeatTimer = null;
+
+    _stopCurrentSpeech();
+    _stopActiveVideo();
+    _stopSirenPlayer();
+
+    SocketService.onUnpaired = null;
+    SocketService.onReconcileRequested = null;
+    SocketService.disconnect(onlyIfSessionToken: _socketSessionToken);
+
+    await StorageService.clearCredentials();
+    final serverUrl = await ApiService.getBaseUrl();
+    final detail = (reason != null && reason.trim().isNotEmpty)
+        ? reason.trim()
+        : 'Screen "${widget.screenId}" is not registered on $serverUrl.';
+    final notice =
+        'Previous pairing is unknown on $serverUrl ($detail). Enter this pairing code in the Admin Panel to reconnect.';
+
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => PairingView(noticeMessage: notice),
+      ),
+      (route) => false,
+    );
+  }
+
   Future<void> _reconcileAuthoritativeState() async {
+    if (_isHandlingUnpair || _isReconciling || !mounted) return;
+    _isReconciling = true;
     _transitionTo(DisplayState.SYNCING);
 
-    final result = await ApiService.reconcileState(
-      screenId: widget.screenId,
-      appliedConfigVersion: _config?.configVersion,
-      mediaManifestVersion: _config?.mediaManifestVersion,
-    );
+    try {
+      final result = await ApiService.reconcileState(
+        screenId: widget.screenId,
+        appliedConfigVersion: _config?.configVersion,
+        mediaManifestVersion: _config?.mediaManifestVersion,
+      );
 
-    if (result != null && result.config != null) {
-      _applyResolvedConfig(result.config!, fromServer: true);
+      if (_isHandlingUnpair || !mounted) return;
 
-      // Process any active targeted emergency
-      if (result.activeEmergency != null) {
-        _applyEmergency(result.activeEmergency);
+      if (result != null && result.isUnknownPairing) {
+        await _handleUnknownPairing(result.errorMessage);
+        return;
       }
 
-      // Process pending unacknowledged commands
-      for (final cmd in result.pendingCommands) {
-        if (cmd is Map) {
-          final commandId = cmd['id']?.toString() ?? '';
-          final commandType = cmd['command_type']?.toString() ?? '';
-          final payload = cmd['payload'];
-          if (commandId.isNotEmpty && commandType.isNotEmpty) {
-            _executeCommand(commandId, commandType, payload);
+      if (result != null && result.config != null) {
+        _reconcileBackoffSeconds = 5;
+        _reconcileRetryTimer?.cancel();
+        _reconcileRetryTimer = null;
+
+        _applyResolvedConfig(result.config!, fromServer: true);
+
+        // Process any active targeted emergency
+        if (result.activeEmergency != null) {
+          _applyEmergency(result.activeEmergency);
+        }
+
+        // Process pending unacknowledged commands
+        for (final cmd in result.pendingCommands) {
+          if (cmd is Map) {
+            final commandId = cmd['id']?.toString() ?? '';
+            final commandType = cmd['command_type']?.toString() ?? '';
+            final payload = cmd['payload'];
+            if (commandId.isNotEmpty && commandType.isNotEmpty) {
+              _executeCommand(commandId, commandType, payload);
+            }
           }
         }
+      } else {
+        // Network error / slow server: keep the SAME server URL and retry with backoff
+        _config ??= await StorageService.getCachedConfig();
+        if (_config != null) {
+          _applyResolvedConfig(_config!, fromServer: false);
+        }
+        _scheduleReconcileRetryWithBackoff();
       }
-    } else {
-      // Fallback to cached configuration
-      _config ??= await StorageService.getCachedConfig();
-      if (_config != null) {
-        _applyResolvedConfig(_config!, fromServer: false);
-      }
-    }
 
-    _transitionTo(DisplayState.READY);
-    _startDisplayLoop();
+      if (!_isHandlingUnpair && mounted) {
+        _transitionTo(DisplayState.READY);
+        _startDisplayLoop();
+      }
+    } finally {
+      _isReconciling = false;
+    }
   }
 
   void _applyResolvedConfig(ResolvedConfig newConfig, {bool fromServer = true}) {
@@ -422,6 +683,48 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _refreshDoctorSchedule(triggerRebuild: false);
     _applyKioskPolicy(newConfig.settings['kioskLock'] != false);
 
+    final emergency = newConfig.settings['emergencyAnnouncement'];
+    final bool emergencyActive = emergency is Map || _currentState == DisplayState.EMERGENCY;
+
+    // Apply sound settings from server config if defined
+    final soundConf = newConfig.settings['sound'];
+    if (soundConf is Map) {
+      final int? confVol = soundConf['volume'] != null
+          ? (soundConf['volume'] is int ? soundConf['volume'] as int : int.tryParse(soundConf['volume'].toString()))
+          : null;
+      final bool? confMute = soundConf['muted'] != null
+          ? (soundConf['muted'] == true || soundConf['muted'].toString() == 'true')
+          : null;
+      if (confVol != null || confMute != null) {
+        if (emergencyActive) {
+          // Do not clobber active emergency mute-override; keep normal sound state updated for restore
+          StorageService.saveSoundSettings(volume: confVol, muted: confMute);
+          StorageService.savePreEmergencySoundState(volume: confVol, muted: confMute, overwrite: true);
+        } else {
+          _applySoundSettings(volume: confVol, muted: confMute);
+        }
+      }
+    }
+
+    // Apply auto-speak settings from server config if defined
+    final autoSpeakConf = newConfig.settings['autoSpeak'];
+    if (autoSpeakConf is Map) {
+      final bool? confEnabled = autoSpeakConf['enabled'] != null
+          ? (autoSpeakConf['enabled'] == true || autoSpeakConf['enabled'].toString() == 'true')
+          : null;
+      final int? confInterval = autoSpeakConf['intervalMinutes'] != null
+          ? (autoSpeakConf['intervalMinutes'] is int
+              ? autoSpeakConf['intervalMinutes'] as int
+              : int.tryParse(autoSpeakConf['intervalMinutes'].toString()))
+          : null;
+      final String? confLang = autoSpeakConf['language']?.toString();
+      _updateAutoSpeakSettings(
+        enabled: confEnabled,
+        intervalMinutes: confInterval,
+        language: confLang,
+      );
+    }
+
     final dynamic rawHeartbeat = newConfig.settings['heartbeatSeconds'];
     final int? parsedHeartbeat =
         rawHeartbeat is int ? rawHeartbeat : int.tryParse(rawHeartbeat?.toString() ?? '');
@@ -437,11 +740,20 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     }
 
     // Check embedded emergency in settings
-    final emergency = newConfig.settings['emergencyAnnouncement'];
     if (emergency is Map) {
       _applyEmergency(Map<String, dynamic>.from(emergency));
     } else if (_currentState == DisplayState.EMERGENCY) {
       _clearEmergency();
+    } else {
+      StorageService.getPreEmergencySoundState().then((preState) async {
+        if (preState != null && _currentState != DisplayState.EMERGENCY) {
+          await _applySoundSettings(
+            volume: preState['volume'] as int?,
+            muted: preState['muted'] as bool?,
+          );
+          await StorageService.clearPreEmergencySoundState();
+        }
+      });
     }
   }
 
@@ -528,7 +840,10 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
   void _bindSocketCallbacks() {
     SocketService.onConfigUpdate = (config) {
-      if (mounted) {
+      if (mounted && !_isHandlingUnpair) {
+        _reconcileBackoffSeconds = 5;
+        _reconcileRetryTimer?.cancel();
+        _reconcileRetryTimer = null;
         setState(() {
           _applyResolvedConfig(config, fromServer: true);
         });
@@ -548,17 +863,16 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       _applyEmergency(announcement);
     };
 
+    SocketService.onEmergencyVoiceControl = (data) {
+      _handleEmergencyVoiceControl(data);
+    };
+
     SocketService.onRequestSnapshot = () {
       _captureAndSendSnapshot();
     };
 
-    SocketService.onUnpaired = () async {
-      await StorageService.clearCredentials();
-      if (mounted) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const PairingView()),
-        );
-      }
+    SocketService.onUnpaired = () {
+      _handleUnknownPairing('This screen was unpaired or removed from the server.');
     };
 
     // Periodic CCTV snapshot removed due to Android TV buffer overflow (ImageReader_JNI)
@@ -688,6 +1002,111 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
           });
           break;
 
+        case 'SET_VOLUME':
+          final int? reqVolume = payload is Map && payload['volume'] != null
+              ? (payload['volume'] is int ? payload['volume'] as int : int.tryParse(payload['volume'].toString()))
+              : null;
+          final bool? reqMuted = payload is Map && payload['muted'] != null
+              ? (payload['muted'] == true || payload['muted'].toString() == 'true')
+              : null;
+
+          final soundRes = await _applySoundSettings(volume: reqVolume, muted: reqMuted);
+          SocketService.sendCommandApplied(commandId);
+          SocketService.sendCommandAck(commandId, {
+            'durationMs': stopwatch.elapsedMilliseconds,
+            'actualVolume': soundRes['actualVolume'],
+            'actualMuted': soundRes['actualMuted'],
+            'isVolumeFixed': soundRes['isVolumeFixed'],
+            'systemVolumeLocked': soundRes['systemVolumeLocked'],
+            'applied': true,
+          });
+          break;
+
+        case 'SPEAK_TEXT':
+          if (payload is! Map) {
+            SocketService.sendCommandFail(commandId, 'Invalid SPEAK_TEXT payload');
+            break;
+          }
+
+          // Live commands expire after 60 seconds
+          final expiresAt = payload['expiresAt'] != null
+              ? (payload['expiresAt'] is int
+                  ? payload['expiresAt'] as int
+                  : int.tryParse(payload['expiresAt'].toString()) ?? 0)
+              : 0;
+          if (expiresAt > 0 && DateTime.now().millisecondsSinceEpoch > expiresAt) {
+            SocketService.sendCommandFail(commandId, 'Announcement expired before delivery');
+            break;
+          }
+
+          final String lang = (payload['language'] ?? 'both').toString();
+          final String? hindiText = payload['textHindi']?.toString() ?? payload['text']?.toString();
+          final String? englishText = payload['textEnglish']?.toString() ?? payload['text']?.toString();
+          final int repeat = payload['repeatCount'] != null
+              ? (payload['repeatCount'] is int
+                  ? payload['repeatCount'] as int
+                  : int.tryParse(payload['repeatCount'].toString()) ?? 1)
+              : 1;
+
+          final speechRes = await _executeSpeech(
+            language: lang,
+            textHindi: hindiText,
+            textEnglish: englishText,
+            repeatCount: repeat.clamp(1, 10),
+            isAutoSpeak: false,
+          );
+
+          if (speechRes['success'] == true) {
+            SocketService.sendCommandApplied(commandId);
+            SocketService.sendCommandAck(commandId, {
+              'durationMs': stopwatch.elapsedMilliseconds,
+              'spoken': true,
+              'language': lang,
+            });
+          } else {
+            SocketService.sendCommandFail(
+                commandId, speechRes['reason'] ?? 'Failed to speak text');
+          }
+          break;
+
+        case 'STOP_SPEECH':
+          _stopCurrentSpeech();
+          SocketService.sendCommandApplied(commandId);
+          SocketService.sendCommandAck(commandId, {
+            'durationMs': stopwatch.elapsedMilliseconds,
+            'stopped': true,
+          });
+          break;
+
+        case 'SET_AUTO_SPEAK':
+          final bool? reqEnabled = payload is Map && payload['enabled'] != null
+              ? (payload['enabled'] == true || payload['enabled'].toString() == 'true')
+              : null;
+          final int? reqInterval = payload is Map && payload['intervalMinutes'] != null
+              ? (payload['intervalMinutes'] is int
+                  ? payload['intervalMinutes'] as int
+                  : int.tryParse(payload['intervalMinutes'].toString()))
+              : null;
+          final String? reqLang = payload is Map && payload['language'] != null
+              ? payload['language'].toString()
+              : null;
+
+          await _updateAutoSpeakSettings(
+            enabled: reqEnabled,
+            intervalMinutes: reqInterval,
+            language: reqLang,
+          );
+
+          SocketService.sendCommandApplied(commandId);
+          SocketService.sendCommandAck(commandId, {
+            'durationMs': stopwatch.elapsedMilliseconds,
+            'autoSpeakEnabled': _autoSpeakEnabled,
+            'autoSpeakIntervalMinutes': _autoSpeakIntervalMinutes,
+            'autoSpeakLanguage': _autoSpeakLanguage,
+            'applied': true,
+          });
+          break;
+
         default:
           SocketService.sendCommandFail(commandId, 'Unsupported command type: $commandType');
       }
@@ -696,33 +1115,106 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     }
   }
 
-  void _applyEmergency(Map<String, dynamic>? announcement) {
+  void _applyEmergency(Map<String, dynamic>? announcement) async {
     _emergencyAutoDismissTimer?.cancel();
     _emergencyAutoDismissTimer = null;
 
     if (announcement != null && announcement['active'] != false) {
+      final String id = announcement['id']?.toString() ?? '';
+      final int version = announcement['version'] is int
+          ? announcement['version'] as int
+          : int.tryParse(announcement['version']?.toString() ?? '1') ?? 1;
+
+      // 1. Duplicate suppression: If the exact same emergency version arrives via sync/reconnect, do not restart audio
+      if (_currentState == DisplayState.EMERGENCY &&
+          _activeEmergencyId == id &&
+          _activeEmergencyVersion == version) {
+        _config?.settings['emergencyAnnouncement'] = announcement;
+        return;
+      }
+
+      _activeEmergencyId = id;
+      _activeEmergencyVersion = version;
+      _emergencyVoiceStopped = announcement['voiceStopped'] == true;
+
+      _stopCurrentSpeech();
+      _emergencyRepeatTimer?.cancel();
+      _emergencyRepeatTimer = null;
       _itemTimer?.cancel();
       _itemTimer = null;
       _stopActiveVideo();
-      _config?.settings['emergencyAnnouncement'] = announcement;
-      final bool isNew = _currentState != DisplayState.EMERGENCY;
-      _transitionTo(DisplayState.EMERGENCY);
-      
-      if (isNew) {
-        final bool soundEnabled = _config?.settings['emergencySoundEnabled'] != false;
-        if (soundEnabled && announcement['playBeep'] == true) {
-          SystemSound.play(SystemSoundType.alert);
-          _audioPlayer.play(AssetSource('audio/emergency_beep.wav')).catchError((_) {});
+      if (_currentState == DisplayState.EMERGENCY) {
+        if (mounted) {
+          setState(() {
+            _config?.settings['emergencyAnnouncement'] = announcement;
+          });
+        } else {
+          _config?.settings['emergencyAnnouncement'] = announcement;
         }
-        if (soundEnabled && announcement['useTts'] == true) {
-          final String msg = announcement['message'] ?? '';
-          _flutterTts.setVolume(1.0);
-          _flutterTts.setSpeechRate(0.5);
-          _flutterTts.setPitch(1.0);
-          _flutterTts.speak("Attention please. $msg");
-        }
+      } else {
+        _config?.settings['emergencyAnnouncement'] = announcement;
+        _transitionTo(DisplayState.EMERGENCY);
       }
 
+      final bool soundEnabled = _config?.settings['emergencySoundEnabled'] != false;
+      final bool playBeep = announcement['playBeep'] == true;
+      final bool useTts = announcement['useTts'] == true;
+      final bool hasAudioOption = playBeep || useTts;
+
+      // 2. Mute override: If sound is enabled and either siren or voice is requested
+      final existingPreState = await StorageService.getPreEmergencySoundState();
+      if (soundEnabled && hasAudioOption) {
+        // Save pre-emergency volume/mute only on initial entry so replacement emergencies keep the true original state
+        if (existingPreState == null) {
+          await StorageService.savePreEmergencySoundState(
+            volume: _desiredVolume ?? _actualVolume,
+            muted: _desiredMuted,
+          );
+        }
+
+        final dynamic rawVol = announcement['emergencyVolume'];
+        final int emergVol = rawVol is int
+            ? rawVol.clamp(0, 100)
+            : int.tryParse(rawVol?.toString() ?? '100')?.clamp(0, 100) ?? 100;
+
+        final bool isFixed = await KioskChannel.isVolumeFixed();
+        if (!isFixed) {
+          await KioskChannel.setMute(false);
+          await KioskChannel.setVolume(emergVol);
+        }
+        _desiredMuted = false;
+        _desiredVolume = emergVol;
+        _updateAudioPlayerVolumes();
+      } else if (existingPreState != null) {
+        await _applySoundSettings(
+          volume: existingPreState['volume'] as int?,
+          muted: existingPreState['muted'] as bool?,
+        );
+        await StorageService.clearPreEmergencySoundState();
+      }
+
+      // 3. Audio cycle (Siren first, then speech)
+      _isEmergencyAudioPlaying = false;
+      if (!_emergencyVoiceStopped) {
+        _triggerEmergencyAudioCycle(announcement);
+      }
+
+      // 4. Repeat timer (minimum 15s)
+      final bool repeatEnabled = announcement['repeatEnabled'] != false;
+      final dynamic rawInterval = announcement['repeatIntervalSeconds'];
+      final int repeatIntervalSec = rawInterval is int
+          ? rawInterval.clamp(15, 3600)
+          : int.tryParse(rawInterval?.toString() ?? '60')?.clamp(15, 3600) ?? 60;
+
+      if (repeatEnabled && !_emergencyVoiceStopped && repeatIntervalSec >= 15) {
+        _emergencyRepeatTimer = Timer.periodic(Duration(seconds: repeatIntervalSec), (_) {
+          if (_currentState == DisplayState.EMERGENCY && !_emergencyVoiceStopped) {
+            _triggerEmergencyAudioCycle(announcement);
+          }
+        });
+      }
+
+      // 5. Expiry duration
       final duration = announcement['durationSeconds'] ?? announcement['duration'];
       if (duration != null) {
         final sec = int.tryParse(duration.toString()) ?? 0;
@@ -737,14 +1229,503 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     }
   }
 
-  void _clearEmergency() {
+  Future<void> _triggerEmergencyAudioCycle(Map<String, dynamic> announcement) async {
+    if (_currentState != DisplayState.EMERGENCY || _isEmergencyAudioPlaying) return;
+    final bool voiceStopped = _emergencyVoiceStopped || announcement['voiceStopped'] == true;
+    if (voiceStopped) return;
+    final int epoch = ++_emergencyAudioEpoch;
+    _isEmergencyAudioPlaying = true;
+
+    try {
+      final bool soundEnabled = _config?.settings['emergencySoundEnabled'] != false;
+      if (!soundEnabled) return;
+
+      final bool playBeep = announcement['playBeep'] == true;
+      final bool useTts = announcement['useTts'] == true;
+
+      // 1. SIREN / BEEP FIRST
+      if (playBeep && !voiceStopped) {
+        SystemSound.play(SystemSoundType.alert);
+        final hooks = DisplayEngine.testAudioHooks;
+        final player = _audioPlayer;
+        if (hooks != null) {
+          await hooks.playAsset('audio/emergency_beep.wav').timeout(
+                const Duration(milliseconds: 2500),
+                onTimeout: () {},
+              );
+        } else if (player != null) {
+          final beepCompleter = Completer<void>();
+          StreamSubscription? sub;
+          sub = player.onPlayerComplete.listen((_) {
+            if (!beepCompleter.isCompleted) beepCompleter.complete();
+          });
+
+          await player.play(AssetSource('audio/emergency_beep.wav')).catchError((_) {
+            if (!beepCompleter.isCompleted) beepCompleter.complete();
+          });
+
+          await beepCompleter.future.timeout(const Duration(milliseconds: 2500), onTimeout: () {});
+          unawaited(sub.cancel());
+        }
+
+        if (epoch != _emergencyAudioEpoch) return;
+        // Delay 300ms so beep and speech never clash or overlap
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+
+      if (epoch != _emergencyAudioEpoch || _currentState != DisplayState.EMERGENCY || _emergencyVoiceStopped) return;
+
+      // 2. TTS SPEECH SECOND (Never overlapping with siren)
+      if (useTts && !voiceStopped) {
+        final String rawMsg = announcement['message']?.toString() ?? '';
+        final String textHindi = announcement['textHindi']?.toString().trim() ?? '';
+        final String textEnglish = announcement['textEnglish']?.toString().trim() ?? '';
+        final String lang = announcement['language']?.toString() ?? 'both';
+
+        final String hindiMsg = textHindi.isNotEmpty ? textHindi : rawMsg;
+        final String englishMsg = textEnglish.isNotEmpty ? textEnglish : rawMsg;
+
+        // Combined bilingual repetition guard: If texts are identical, speak only once
+        final bool isIdenticalText = (hindiMsg.trim() == englishMsg.trim());
+
+        await _silenceBackgroundAudio();
+
+        if (lang == 'hi') {
+          if (hindiMsg.isNotEmpty) {
+            await _speakEmergencyUtterance(hindiMsg, 'hi-IN');
+          }
+        } else if (lang == 'en') {
+          if (englishMsg.isNotEmpty) {
+            await _speakEmergencyUtterance(englishMsg, 'en-IN');
+          }
+        } else {
+          // both
+          if (isIdenticalText) {
+            if (hindiMsg.isNotEmpty) {
+              await _speakEmergencyUtterance(hindiMsg, 'hi-IN');
+            }
+          } else {
+            if (hindiMsg.isNotEmpty) {
+              await _speakEmergencyUtterance(hindiMsg, 'hi-IN');
+            }
+            if (epoch == _emergencyAudioEpoch && _currentState == DisplayState.EMERGENCY && !_emergencyVoiceStopped) {
+              await Future.delayed(const Duration(milliseconds: 600));
+              if (epoch == _emergencyAudioEpoch && englishMsg.isNotEmpty) {
+                await _speakEmergencyUtterance(englishMsg, 'en-IN');
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      if (epoch == _emergencyAudioEpoch) {
+        _isEmergencyAudioPlaying = false;
+      }
+      if (_currentState == DisplayState.EMERGENCY) {
+        await _restoreBackgroundAudio();
+      }
+    }
+  }
+
+  Future<void> _setTtsLanguageWithFallback(String langCode) async {
+    final res = await _flutterTts.setLanguage(langCode);
+    if (res != 1 && langCode.toLowerCase() == 'en-in') {
+      await _flutterTts.setLanguage('en-US');
+    }
+  }
+
+  Future<void> _speakEmergencyUtterance(String text, String langCode) async {
+    if (text.trim().isEmpty || _emergencyVoiceStopped || _currentState != DisplayState.EMERGENCY) return;
+
+    await _setTtsLanguageWithFallback(langCode);
+    await _flutterTts.setSpeechRate(0.48);
+    await _flutterTts.setPitch(1.0);
+    await _flutterTts.setVolume(1.0);
+
+    _speechCompleter = Completer<void>();
+    final result = await _flutterTts.speak(text);
+    if (result == 1) {
+      await _speechCompleter!.future
+          .timeout(const Duration(seconds: 45), onTimeout: () {})
+          .catchError((_) {});
+    }
+  }
+
+  Future<void> _clearEmergency() async {
+    _emergencyAutoDismissTimer?.cancel();
+    _emergencyAutoDismissTimer = null;
+    _emergencyRepeatTimer?.cancel();
+    _emergencyRepeatTimer = null;
+    _emergencyVoiceStopped = false;
+    _activeEmergencyId = null;
+    _activeEmergencyVersion = 0;
+    _emergencyAudioEpoch++;
+    _isEmergencyAudioPlaying = false;
+
     _flutterTts.stop();
-    _audioPlayer.stop().catchError((_) {});
+    await _stopSirenPlayer();
+    if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+      _speechCompleter!.complete();
+    }
+
+    // Restore pre-emergency volume and mute state
+    final preState = await StorageService.getPreEmergencySoundState();
+    if (preState != null) {
+      await _applySoundSettings(
+        volume: preState['volume'] as int?,
+        muted: preState['muted'] as bool?,
+      );
+      await StorageService.clearPreEmergencySoundState();
+    }
+
     _config?.settings['emergencyAnnouncement'] = null;
     if (_currentState == DisplayState.EMERGENCY) {
       _transitionTo(DisplayState.QUEUE);
       _startDisplayLoop();
     }
+  }
+
+  Future<void> _handleEmergencyVoiceControl(Map<String, dynamic> data) async {
+    final action = data['action']?.toString();
+    final emergencyId = data['emergencyId']?.toString();
+    final version = data['version'] is int
+        ? data['version'] as int
+        : int.tryParse(data['version']?.toString() ?? '0') ?? 0;
+
+    if (_currentState != DisplayState.EMERGENCY || _activeEmergencyId != emergencyId) return;
+
+    _activeEmergencyVersion = version;
+
+    switch (action) {
+      case 'speak_now':
+        _emergencyVoiceStopped = false;
+        _emergencyAudioEpoch++;
+        _isEmergencyAudioPlaying = false;
+        await _stopSirenPlayer();
+        await _flutterTts.stop();
+        if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+          _speechCompleter!.complete();
+        }
+        final curSpeak = _config?.settings['emergencyAnnouncement'];
+        if (curSpeak is Map) {
+          final map = Map<String, dynamic>.from(curSpeak);
+          map['voiceStopped'] = false;
+          map['version'] = version;
+          _config?.settings['emergencyAnnouncement'] = map;
+          _triggerEmergencyAudioCycle(map);
+        }
+        break;
+
+      case 'stop_voice':
+        _emergencyVoiceStopped = true;
+        _emergencyAudioEpoch++;
+        _isEmergencyAudioPlaying = false;
+        await _flutterTts.stop();
+        await _stopSirenPlayer();
+        if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+          _speechCompleter!.complete();
+        }
+        final curStop = _config?.settings['emergencyAnnouncement'];
+        if (curStop is Map) {
+          final map = Map<String, dynamic>.from(curStop);
+          map['voiceStopped'] = true;
+          map['version'] = version;
+          _config?.settings['emergencyAnnouncement'] = map;
+        }
+        break;
+
+      case 'resume_voice':
+        _emergencyVoiceStopped = false;
+        _emergencyAudioEpoch++;
+        _isEmergencyAudioPlaying = false;
+        final curResume = _config?.settings['emergencyAnnouncement'];
+        if (curResume is Map) {
+          final map = Map<String, dynamic>.from(curResume);
+          map['voiceStopped'] = false;
+          map['version'] = version;
+          _config?.settings['emergencyAnnouncement'] = map;
+          _emergencyRepeatTimer?.cancel();
+          _emergencyRepeatTimer = null;
+          final bool repOn = map['repeatEnabled'] != false;
+          final int repSec = (map['repeatIntervalSeconds'] is int ? map['repeatIntervalSeconds'] as int : 60).clamp(15, 3600);
+          if (repOn) {
+            _emergencyRepeatTimer = Timer.periodic(Duration(seconds: repSec), (_) {
+              if (_currentState == DisplayState.EMERGENCY && !_emergencyVoiceStopped) {
+                _triggerEmergencyAudioCycle(map);
+              }
+            });
+          }
+          _triggerEmergencyAudioCycle(map);
+        }
+        break;
+
+      case 'update_repeat':
+        final bool? enabled = data['repeatEnabled'] != null ? data['repeatEnabled'] == true : null;
+        final int? interval = data['repeatIntervalSeconds'] is int
+            ? data['repeatIntervalSeconds'] as int
+            : int.tryParse(data['repeatIntervalSeconds']?.toString() ?? '');
+
+        _emergencyRepeatTimer?.cancel();
+        _emergencyRepeatTimer = null;
+
+        final curRepeat = _config?.settings['emergencyAnnouncement'];
+        if (curRepeat is Map) {
+          final map = Map<String, dynamic>.from(curRepeat);
+          map['version'] = version;
+          if (enabled != null) map['repeatEnabled'] = enabled;
+          if (interval != null) map['repeatIntervalSeconds'] = interval;
+          _config?.settings['emergencyAnnouncement'] = map;
+
+          final bool repOn = map['repeatEnabled'] != false;
+          final int repSec = (map['repeatIntervalSeconds'] is int ? map['repeatIntervalSeconds'] as int : 60).clamp(15, 3600);
+          if (repOn && !_emergencyVoiceStopped) {
+            _emergencyRepeatTimer = Timer.periodic(Duration(seconds: repSec), (_) {
+              if (_currentState == DisplayState.EMERGENCY && !_emergencyVoiceStopped) {
+                _triggerEmergencyAudioCycle(map);
+              }
+            });
+          }
+        }
+        break;
+    }
+  }
+
+  void _setupTtsHandlers() {
+    _flutterTts.setCompletionHandler(() {
+      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+        _speechCompleter!.complete();
+      }
+    });
+    _flutterTts.setErrorHandler((msg) {
+      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+        _speechCompleter!.completeError(msg);
+      }
+    });
+    _flutterTts.setCancelHandler(() {
+      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+        _speechCompleter!.complete();
+      }
+    });
+  }
+
+  void _stopCurrentSpeech() {
+    _isSpeechStopped = true;
+    _flutterTts.stop();
+    if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+      _speechCompleter!.complete();
+    }
+  }
+
+  Future<void> _silenceBackgroundAudio() async {
+    await KioskChannel.requestAudioFocus();
+    if (_videoController != null && _videoController!.value.isInitialized) {
+      _videoController!.setVolume(0.0).catchError((_) {});
+    }
+    if (_webViewController != null && !kIsWeb) {
+      _webViewController!.runJavaScript(
+        "try { document.querySelectorAll('audio, video').forEach(function(el){ if(!el.hasAttribute('data-prev-muted')){ el.setAttribute('data-prev-muted', el.muted ? '1' : '0'); } el.muted = true; }); } catch(e){}"
+      ).catchError((_) {});
+    }
+  }
+
+  Future<void> _restoreBackgroundAudio() async {
+    await KioskChannel.abandonAudioFocus();
+    _updateAudioPlayerVolumes();
+    if (_webViewController != null && !kIsWeb) {
+      _webViewController!.runJavaScript(
+        "try { document.querySelectorAll('audio, video').forEach(function(el){ if(el.hasAttribute('data-prev-muted')){ el.muted = (el.getAttribute('data-prev-muted') === '1'); el.removeAttribute('data-prev-muted'); } }); } catch(e){}"
+      ).catchError((_) {});
+    }
+  }
+
+  Future<void> _speakUtterance(String text, String langCode) async {
+    if (_isSpeechStopped || _currentState == DisplayState.EMERGENCY || text.trim().isEmpty) return;
+
+    await _setTtsLanguageWithFallback(langCode);
+    await _flutterTts.setSpeechRate(0.48);
+    await _flutterTts.setPitch(1.0);
+    final double appVolumeFactor = _desiredMuted
+        ? 0.0
+        : ((_desiredVolume ?? 100) / 100.0).clamp(0.0, 1.0);
+    await _flutterTts.setVolume(appVolumeFactor);
+
+    _speechCompleter = Completer<void>();
+    final result = await _flutterTts.speak(text);
+    if (result == 1) {
+      await _speechCompleter!.future
+          .timeout(const Duration(seconds: 60), onTimeout: () {})
+          .catchError((_) {});
+    }
+  }
+
+  Future<Map<String, dynamic>> _executeSpeech({
+    required String language,
+    String? textHindi,
+    String? textEnglish,
+    int repeatCount = 1,
+    bool isAutoSpeak = false,
+  }) async {
+    if (_currentState == DisplayState.EMERGENCY) {
+      return {'success': false, 'reason': 'Emergency announcement is currently active'};
+    }
+    if (isAutoSpeak && (_isPowerOff || _isCampaignPaused)) {
+      return {'success': false, 'reason': 'Suppressed: TV is paused or powered off'};
+    }
+
+    final voices = await KioskChannel.checkTtsVoices();
+    _ttsHindiAvailable = voices['hindi'] == true;
+    _ttsEnglishAvailable = voices['english'] == true;
+    SocketService.updateDiagnostics(
+      ttsHindiAvailable: _ttsHindiAvailable,
+      ttsEnglishAvailable: _ttsEnglishAvailable,
+    );
+
+    final bool needHindi = (language == 'hi' || language == 'both') &&
+        (textHindi != null && textHindi.trim().isNotEmpty);
+    final bool needEnglish = (language == 'en' || language == 'both') &&
+        (textEnglish != null && textEnglish.trim().isNotEmpty);
+
+    if (needHindi && !_ttsHindiAvailable) {
+      return {'success': false, 'reason': 'Hindi voice not installed on TV'};
+    }
+    if (needEnglish && !_ttsEnglishAvailable) {
+      return {'success': false, 'reason': 'English voice not installed on TV'};
+    }
+    if (!needHindi && !needEnglish) {
+      return {'success': false, 'reason': 'No announcement text provided to speak'};
+    }
+
+    if (_isSpeaking) {
+      _stopCurrentSpeech();
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+
+    _isSpeaking = true;
+    _isSpeechStopped = false;
+
+    try {
+      await _silenceBackgroundAudio();
+
+      for (int r = 0; r < repeatCount; r++) {
+        if (_isSpeechStopped || _currentState == DisplayState.EMERGENCY) break;
+
+        if (needHindi) {
+          await _speakUtterance(textHindi.trim(), 'hi-IN');
+          if (_isSpeechStopped || _currentState == DisplayState.EMERGENCY) break;
+        }
+
+        if (needHindi && needEnglish) {
+          await Future.delayed(const Duration(milliseconds: 600));
+        }
+
+        if (needEnglish) {
+          await _speakUtterance(textEnglish.trim(), 'en-IN');
+          if (_isSpeechStopped || _currentState == DisplayState.EMERGENCY) break;
+        }
+
+        if (r < repeatCount - 1 && !_isSpeechStopped && _currentState != DisplayState.EMERGENCY) {
+          await Future.delayed(const Duration(seconds: 1));
+        }
+      }
+      return {'success': true};
+    } catch (e) {
+      return {'success': false, 'reason': e.toString()};
+    } finally {
+      _isSpeaking = false;
+      await _restoreBackgroundAudio();
+    }
+  }
+
+  Future<void> _updateAutoSpeakSettings({
+    bool? enabled,
+    int? intervalMinutes,
+    String? language,
+  }) async {
+    if (enabled != null) _autoSpeakEnabled = enabled;
+    if (intervalMinutes != null) {
+      _autoSpeakIntervalMinutes = intervalMinutes.clamp(1, 1440);
+    }
+    if (language != null && (language == 'hi' || language == 'en' || language == 'both')) {
+      _autoSpeakLanguage = language;
+    }
+
+    await StorageService.saveAutoSpeakSettings(
+      enabled: _autoSpeakEnabled,
+      intervalMinutes: _autoSpeakIntervalMinutes,
+      language: _autoSpeakLanguage,
+    );
+
+    _syncAutoSpeakTimer();
+  }
+
+  void _syncAutoSpeakTimer() {
+    final isNoticeActive = _doctorScheduleEval?.status == 'ON_LEAVE' ||
+        _doctorScheduleEval?.status == 'OFF_HOURS';
+    if (!isNoticeActive || !_autoSpeakEnabled) {
+      _autoSpeakTimer?.cancel();
+      _autoSpeakTimer = null;
+      return;
+    }
+
+    if (_autoSpeakTimer == null || !_autoSpeakTimer!.isActive) {
+      _scheduleNextAutoSpeak();
+    }
+  }
+
+  void _scheduleNextAutoSpeak() {
+    _autoSpeakTimer?.cancel();
+    final interval = Duration(minutes: _autoSpeakIntervalMinutes.clamp(1, 1440));
+    _autoSpeakTimer = Timer(interval, () async {
+      final isNoticeActive = _doctorScheduleEval?.status == 'ON_LEAVE' ||
+          _doctorScheduleEval?.status == 'OFF_HOURS';
+      if (!isNoticeActive || !_autoSpeakEnabled || !mounted) {
+        return;
+      }
+      if (_currentState == DisplayState.EMERGENCY || _isPowerOff || _isCampaignPaused || _isSpeaking) {
+        // Retry in 30 seconds if busy or temporarily suppressed
+        _autoSpeakTimer = Timer(const Duration(seconds: 30), _scheduleNextAutoSpeak);
+        return;
+      }
+
+      await _triggerAutoNoticeSpeech();
+      if (mounted) {
+        _scheduleNextAutoSpeak();
+      }
+    });
+  }
+
+  Future<void> _triggerAutoNoticeSpeech() async {
+    final currentStatus = _doctorScheduleEval?.status;
+    if (currentStatus != 'ON_LEAVE' && currentStatus != 'OFF_HOURS') return;
+
+    final docSettings = _config?.settings['doctor'] as Map<String, dynamic>?;
+    final configStatus = docSettings?['status']?.toString();
+    String? hindi = docSettings?['speechTextHindi']?.toString();
+    String? english = docSettings?['speechTextEnglish']?.toString();
+
+    if (configStatus != currentStatus ||
+        ((hindi == null || hindi.isEmpty) && (english == null || english.isEmpty))) {
+      final generated = generateNoticeSpeechTexts(
+        status: currentStatus ?? 'AVAILABLE',
+        doctorName: docSettings?['doctorName']?.toString(),
+        departmentName: _config?.departmentName,
+        leaveFrom: docSettings?['leaveFrom']?.toString(),
+        leaveTill: docSettings?['leaveTill']?.toString(),
+        leaveMessage: docSettings?['leaveMessage']?.toString(),
+        visitingHours: docSettings?['visitingHours']?.toString(),
+        nextVisit: docSettings?['nextVisit']?.toString(),
+      );
+      hindi = generated.hindi;
+      english = generated.english;
+    }
+
+    await _executeSpeech(
+      language: _autoSpeakLanguage,
+      textHindi: hindi,
+      textEnglish: english,
+      repeatCount: 1,
+      isAutoSpeak: true,
+    );
   }
 
   void _startDisplayLoop() {
@@ -817,7 +1798,15 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       controller.initialize().then((_) {
         if (mounted && _videoController == controller && _currentState == DisplayState.AD_PLAYBACK) {
           controller.setLooping(true); // Loop video so screen doesn't go black
-          controller.setVolume(muted ? 0.0 : 1.0);
+          final double videoVolume;
+          if (muted) {
+            videoVolume = 0.0;
+          } else if (_isSystemVolumeLocked) {
+            videoVolume = _desiredMuted ? 0.0 : ((_desiredVolume ?? 100) / 100.0).clamp(0.0, 1.0);
+          } else {
+            videoVolume = 1.0;
+          }
+          controller.setVolume(videoVolume);
           setState(() {});
           controller.play();
         } else {
@@ -834,19 +1823,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   }
 
   String _resolveMediaUrl(String? rawUrl) {
-    if (rawUrl == null || rawUrl.isEmpty) return '';
-    String url = rawUrl.trim();
-    final base = (_serverBaseUrl.isNotEmpty ? _serverBaseUrl : AppConfig.defaultBackendUrl).replaceAll(RegExp(r'/+$'), '');
-    if (url.startsWith('/')) {
-      url = '$base$url';
-    }
-    if (!kIsWeb && base.isNotEmpty && url.contains('localhost')) {
-      final serverUri = Uri.tryParse(base);
-      if (serverUri != null && serverUri.host.isNotEmpty && serverUri.host != 'localhost') {
-        url = url.replaceAll('localhost', serverUri.host);
-      }
-    }
-    return url;
+    return AppConfig.resolveMediaUrl(rawUrl, _serverBaseUrl);
   }
 
   Future<void> _captureAndSendSnapshot() async {

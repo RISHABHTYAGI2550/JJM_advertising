@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { sqlite } from '../sqlite';
 import { SubUser, UserPermissions } from '../../types';
 import { hashSecretScrypt, verifySecretScrypt } from './settingsRepository';
-import { createDefaultDenyPermissions, normalizePermissions } from '../../services/permissions';
+import { createDefaultDenyPermissions, enforcePermissionDependencies, normalizePermissions } from '../../services/permissions';
 
 export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 export const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
@@ -134,7 +134,7 @@ export class UserRepository {
     const id = `USR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const now = new Date().toISOString();
     const passwordHash = hashSecretScrypt(cleanPassword);
-    const normalizedPerms = normalizePermissions(input.permissions);
+    const normalizedPerms = enforcePermissionDependencies(normalizePermissions(input.permissions));
 
     const isActive = input.isActive !== false;
     sqlite
@@ -201,7 +201,9 @@ export class UserRepository {
         ? Boolean(updates.canChangeOwnPassword)
         : current.canChangeOwnPassword;
     const nextPerms =
-      updates.permissions !== undefined ? normalizePermissions(updates.permissions) : current.permissions;
+      updates.permissions !== undefined
+        ? enforcePermissionDependencies(normalizePermissions(updates.permissions))
+        : current.permissions;
     const nextPermsVersion =
       updates.permissions !== undefined ? current.permissionsVersion + 1 : current.permissionsVersion;
     const now = new Date().toISOString();

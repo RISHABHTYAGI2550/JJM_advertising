@@ -4,11 +4,13 @@ import { floorRepo, UNASSIGNED_FLOOR_LABEL } from '../db/repositories/floorRepos
 import { screenRepo } from '../db/repositories/screenRepository';
 import { auditRepo } from '../db/repositories/miscRepositories';
 import { resolverService } from '../services/resolverService';
+import { commandService } from '../services/commandService';
 import { authorize } from '../services/authService';
 import {
   canViewDepartments,
   canViewScreens,
   filterDepartmentsForUser,
+  filterScreensForUser,
   hasDepartmentAccess,
 } from '../services/permissions';
 import { emitAdminEvent } from '../services/socketPermissions';
@@ -18,10 +20,12 @@ import {
   DEFAULT_LEAVE_TITLE,
   DEFAULT_OFF_HOURS_MESSAGE,
   DEFAULT_OFF_HOURS_TITLE,
+  evaluateDoctorSchedule,
   getDepartmentLeaveState,
   validateDepartmentLeave,
   validateDepartmentSchedule,
 } from '../services/visitingHours';
+import { cleanSpeechText, generateNoticeSpeechTexts } from '../services/noticeSpeech';
 import { getSystemNow } from '../utils/testClock';
 
 const router = Router();
@@ -548,6 +552,25 @@ router.patch(
   }
   if (status === 'active' || status === 'inactive') updates.status = status;
 
+  const scheduleDetailsChanged =
+    mergedScheduleEnabled !== Boolean(current.scheduleEnabled) ||
+    JSON.stringify(scheduleCheck.normalizedDays) !== JSON.stringify(current.visitingDays || []) ||
+    JSON.stringify(scheduleCheck.normalizedSlots) !== JSON.stringify(current.visitingSlots || []) ||
+    (updates.offHoursMessage !== undefined && updates.offHoursMessage !== (current.offHoursMessage || '')) ||
+    (updates.doctorName !== undefined && updates.doctorName !== (current.doctorName || ''));
+
+  const leaveDetailsChanged =
+    leaveTouched &&
+    (mergedLeaveEnabled !== Boolean(current.leaveEnabled) ||
+      (normalizedLeaveFrom || null) !== (current.leaveFrom || null) ||
+      (normalizedLeaveTill || null) !== (current.leaveTill || null) ||
+      (updates.leaveMessage !== undefined && updates.leaveMessage !== (current.leaveMessage || '')));
+
+  if (scheduleDetailsChanged || leaveDetailsChanged) {
+    updates.customSpeechTextHindi = null;
+    updates.customSpeechTextEnglish = null;
+  }
+
   try {
     const department = departmentRepo.update(req.params.id, updates);
     if (!department) {
@@ -660,5 +683,318 @@ router.delete(
     return res.status(500).json({ success: false, message: err?.message || 'Failed to delete department.' });
   }
 });
+
+// POST Bulk Sound Control for all allowed TVs in a Department
+router.post(
+  '/:id/sound',
+  authorize(
+    (p, req) =>
+      hasDepartmentAccess(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.controlSound)),
+    'You do not have permission to control sound in this department.'
+  ),
+  async (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const { volume, muted } = req.body || {};
+    if (
+      (volume !== undefined && volume !== null && (typeof volume !== 'number' || volume < 0 || volume > 100)) ||
+      (muted !== undefined && typeof muted !== 'boolean')
+    ) {
+      return res.status(400).json({ success: false, message: 'Invalid sound parameters. Volume must be 0-100 or null, muted must be boolean.' });
+    }
+
+    const deptScreens = screenRepo.getByDepartment(department.id);
+    const allowedScreens = filterScreensForUser(req.authUser!, deptScreens);
+    const results: Array<{ screenId: string; screenName: string; status: 'applied' | 'pending-offline' | 'failed'; message?: string }> = [];
+    let appliedCount = 0;
+    let pendingOfflineCount = 0;
+    let failedCount = 0;
+
+    for (const screen of allowedScreens) {
+      try {
+        const isOnline = screen.connectionStatus === 'online';
+        const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+        screenRepo.update(screen.id, {
+          desiredVolume: volume !== undefined ? (volume === null ? null : Math.round(volume)) : screen.desiredVolume,
+          desiredMuted: muted !== undefined ? Boolean(muted) : screen.desiredMuted,
+          soundErrorMessage: null,
+        });
+
+        if (isOnline) {
+          await commandService.dispatchCommand(screen.id, 'SET_VOLUME', {
+            volume: volume !== undefined ? volume : screen.desiredVolume,
+            muted: muted !== undefined ? muted : screen.desiredMuted,
+          });
+          appliedCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'applied' });
+        } else {
+          pendingOfflineCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'pending-offline', message: 'TV is offline; sound will apply on reconnection.' });
+        }
+
+        if (io) {
+          const config = resolverService.resolveScreenConfig(screen.id);
+          io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
+        }
+      } catch (err: any) {
+        failedCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'failed', message: err.message || 'Failed to dispatch sound command' });
+      }
+    }
+
+    emitAdminEvent('screens:changed');
+    auditRepo.log('SET_DEPARTMENT_SOUND', 'Department', department.id, `Set sound for ${allowedScreens.length} TVs in department ${department.name}: volume=${volume ?? 'unchanged'}, muted=${muted ?? 'unchanged'}`);
+
+    return res.json({
+      success: true,
+      departmentId: department.id,
+      summary: {
+        total: allowedScreens.length,
+        applied: appliedCount,
+        pendingOffline: pendingOfflineCount,
+        failed: failedCount,
+      },
+      results,
+    });
+  }
+);
+
+// GET Preview Notice Speech Texts for Department
+router.get(
+  '/:id/notice-speech',
+  authorize(
+    (p, req) =>
+      hasDepartmentAccess(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.speakTemplate)),
+    'You do not have permission to view notice speech texts.'
+  ),
+  (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const evaluation = evaluateDoctorSchedule(department, getSystemNow());
+    const autoSpeech = generateNoticeSpeechTexts({
+      status: evaluation.status,
+      doctorName: department.doctorName,
+      departmentName: department.name,
+      leaveFrom: department.leaveFrom,
+      leaveTill: department.leaveTill,
+      leaveMessage: department.leaveMessage,
+      visitingHours: department.scheduleEnabled ? evaluation.timing : undefined,
+      nextVisit: evaluation.next,
+    });
+
+    const hasCustomHi = Boolean(department.customSpeechTextHindi && department.customSpeechTextHindi.trim());
+    const hasCustomEn = Boolean(department.customSpeechTextEnglish && department.customSpeechTextEnglish.trim());
+
+    return res.json({
+      success: true,
+      departmentId: department.id,
+      status: evaluation.status,
+      speechTextHindi: hasCustomHi ? department.customSpeechTextHindi : autoSpeech.hindi,
+      speechTextEnglish: hasCustomEn ? department.customSpeechTextEnglish : autoSpeech.english,
+      autoSpeechTextHindi: autoSpeech.hindi,
+      autoSpeechTextEnglish: autoSpeech.english,
+      isCustom: hasCustomHi || hasCustomEn,
+    });
+  }
+);
+
+// POST Save / Edit Notice Speech Texts or Reset to Auto Text
+router.post(
+  '/:id/notice-speech',
+  authorize(
+    (p, req) =>
+      hasDepartmentAccess(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.speakTemplate)),
+    'You do not have permission to edit notice speech texts.'
+  ),
+  (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const { textHindi, textEnglish, resetToAuto } = req.body || {};
+
+    let nextHi: string | null = null;
+    let nextEn: string | null = null;
+
+    if (!resetToAuto) {
+      nextHi = textHindi !== undefined ? cleanSpeechText(textHindi, 500) : department.customSpeechTextHindi || null;
+      nextEn = textEnglish !== undefined ? cleanSpeechText(textEnglish, 500) : department.customSpeechTextEnglish || null;
+    }
+
+    const updated = departmentRepo.update(department.id, {
+      customSpeechTextHindi: nextHi,
+      customSpeechTextEnglish: nextEn,
+    });
+
+    // Update config on all department screens
+    const deptScreens = screenRepo.getByDepartment(department.id);
+    for (const screen of deptScreens) {
+      const newVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+      if (io) {
+        const config = resolverService.resolveScreenConfig(screen.id);
+        io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newVersion });
+      }
+    }
+
+    auditRepo.log(
+      'UPDATE_NOTICE_SPEECH',
+      'Department',
+      department.id,
+      resetToAuto
+        ? `Reset notice speech to auto text for department ${department.name}`
+        : `Updated notice speech text for department ${department.name}`
+    );
+
+    return res.json({
+      success: true,
+      department: updated,
+      isCustom: Boolean(nextHi || nextEn),
+    });
+  }
+);
+
+// POST Live Speak Department Notice on all permitted TVs
+router.post(
+  '/:id/speak-notice',
+  authorize(
+    (p, req) =>
+      hasDepartmentAccess(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.speakTemplate)),
+    'You do not have permission to speak notice on department TVs.'
+  ),
+  async (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const { language, repeatCount } = req.body || {};
+    const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'both';
+    const rep = Math.min(5, Math.max(1, Number(repeatCount) || 1));
+
+    const evaluation = evaluateDoctorSchedule(department, getSystemNow());
+    const autoSpeech = generateNoticeSpeechTexts({
+      status: evaluation.status,
+      doctorName: department.doctorName,
+      departmentName: department.name,
+      leaveFrom: department.leaveFrom,
+      leaveTill: department.leaveTill,
+      leaveMessage: department.leaveMessage,
+      visitingHours: department.scheduleEnabled ? evaluation.timing : undefined,
+      nextVisit: evaluation.next,
+    });
+
+    const textHindi = (department.customSpeechTextHindi || '').trim() || autoSpeech.hindi;
+    const textEnglish = (department.customSpeechTextEnglish || '').trim() || autoSpeech.english;
+
+    if (!textHindi && !textEnglish) {
+      return res.status(400).json({ success: false, message: 'Doctor is currently available. No notice speech to broadcast.' });
+    }
+
+    const deptScreens = screenRepo.getByDepartment(department.id);
+    const allowedScreens = filterScreensForUser(req.authUser!, deptScreens);
+
+    let mutedCount = 0;
+    let appliedCount = 0;
+    let pendingOfflineCount = 0;
+    let failedCount = 0;
+    const results: Array<{ screenId: string; screenName: string; status: 'applied' | 'pending-offline' | 'failed'; message?: string; voiceWarning?: string }> = [];
+
+    const expiresAt = Date.now() + 60000;
+
+    for (const screen of allowedScreens) {
+      const isMuted = Boolean(screen.desiredMuted || screen.actualMuted);
+      if (isMuted) mutedCount++;
+
+      let voiceWarning: string | undefined;
+      if ((lang === 'hi' || lang === 'both') && screen.ttsHindiAvailable === false) {
+        voiceWarning = 'Hindi voice not installed on TV';
+      } else if ((lang === 'en' || lang === 'both') && screen.ttsEnglishAvailable === false) {
+        voiceWarning = 'English voice not installed on TV';
+      }
+
+      if (screen.connectionStatus !== 'online') {
+        pendingOfflineCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'pending-offline', message: 'TV offline (speech expires in 60s)', voiceWarning });
+        continue;
+      }
+
+      try {
+        await commandService.dispatchCommand(screen.id, 'SPEAK_TEXT', {
+          textHindi,
+          textEnglish,
+          language: lang,
+          repeatCount: rep,
+          isTemplate: true,
+          expiresAt,
+          priority: 'live',
+        });
+        appliedCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'applied', voiceWarning });
+      } catch (err: any) {
+        failedCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'failed', message: err.message, voiceWarning });
+      }
+    }
+
+    auditRepo.log('SPEAK_DEPARTMENT_NOTICE', 'Department', department.id, `Spoke notice for department ${department.name} on ${allowedScreens.length} TVs [lang=${lang}]`);
+
+    return res.json({
+      success: true,
+      summary: {
+        total: allowedScreens.length,
+        applied: appliedCount,
+        pendingOffline: pendingOfflineCount,
+        failed: failedCount,
+        mutedCount,
+      },
+      warning: mutedCount > 0 ? `${mutedCount} target TV(s) are currently muted. Speech will not be audible on them until unmuted.` : undefined,
+      results,
+    });
+  }
+);
+
+// POST Stop Department Notice Speech
+router.post(
+  '/:id/stop-notice',
+  authorize(
+    (p, req) =>
+      hasDepartmentAccess(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.speakTemplate)),
+    'You do not have permission to stop speech on department TVs.'
+  ),
+  async (req: Request, res: Response) => {
+    const department = departmentRepo.getById(req.params.id);
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const deptScreens = screenRepo.getByDepartment(department.id);
+    const allowedScreens = filterScreensForUser(req.authUser!, deptScreens);
+
+    let stoppedCount = 0;
+    for (const screen of allowedScreens) {
+      if (screen.connectionStatus === 'online') {
+        try {
+          await commandService.dispatchCommand(screen.id, 'STOP_SPEECH', { force: true });
+          stoppedCount++;
+        } catch (_) {}
+      }
+    }
+
+    auditRepo.log('STOP_DEPARTMENT_SPEECH', 'Department', department.id, `Stopped speech on ${stoppedCount} TVs in ${department.name}`);
+    return res.json({ success: true, stoppedCount });
+  }
+);
 
 export default router;

@@ -41,6 +41,7 @@ router.get(
   authorize(
     (p) =>
       p.permissions.tabs.settings ||
+      p.permissions.tabs.emergency ||
       p.permissions.tabs.media ||
       p.permissions.tabs.campaigns ||
       p.permissions.tabs.liveFeeds,

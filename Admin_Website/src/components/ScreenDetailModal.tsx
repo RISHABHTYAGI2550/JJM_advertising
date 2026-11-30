@@ -15,12 +15,16 @@ import {
   ShieldAlert,
   Send,
   Zap,
+  Megaphone,
 } from 'lucide-react';
 import { AuthUser, Screen, Department, DeviceCommand, CommandType, Campaign } from '../types';
 import { api } from '../services/api';
 import { getSocket } from '../services/socket';
 import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
 import { usePermissions } from '../context/PermissionContext';
+import { ScreenSoundControl } from './ScreenSoundControl';
+import { AnnouncementModal } from './AnnouncementModal';
+import { AutoSpeakModal } from './AutoSpeakModal';
 
 interface ScreenDetailModalProps {
   screen: Screen | null;
@@ -63,6 +67,11 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
   const canEditPlayback = can('screens.playbackOverride.edit');
   const canEditRotation = can('screens.rotation.edit');
   const canEditThreshold = can('screens.staleThreshold.edit');
+  const canControlSound = can('screens.sound.control');
+  const canMakeAnnouncement = can('screens.speech.makeAnnouncement');
+  const canManageAutoSpeak = can('screens.speech.manageAutoSpeak');
+  const [showAnnouncementModal, setShowAnnouncementModal] = useState(false);
+  const [showAutoSpeakModal, setShowAutoSpeakModal] = useState(false);
   const canShowConfigTab =
     canEditNameLoc || canEditDept || canEditQueue || canEditPlayback || canEditRotation || canEditThreshold;
 
@@ -485,6 +494,56 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
                 </div>
               </div>
               )}
+
+              {/* Remote TV Sound Control */}
+              {canControlSound && (
+                <div>
+                  <label className="form-label">Sound & Volume Control</label>
+                  <ScreenSoundControl screen={screen} onUpdated={onRefreshList} />
+                </div>
+              )}
+
+              {/* Native Voice & Remote Speech Controls */}
+              {(canMakeAnnouncement || canManageAutoSpeak) && (
+                <div style={{ padding: '14px', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border)', marginTop: '10px' }}>
+                  <label className="form-label" style={{ marginBottom: '8px' }}>Speech & Announcements</label>
+                  <div style={{ display: 'flex', gap: '12px', fontSize: '12px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                    <span style={{ color: screen.ttsHindiAvailable === true ? 'var(--success)' : 'var(--danger)', fontWeight: 500 }}>
+                      Hindi Voice: {screen.ttsHindiAvailable === true ? 'Available' : 'Not installed on TV'}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>•</span>
+                    <span style={{ color: screen.ttsEnglishAvailable === true ? 'var(--success)' : 'var(--danger)', fontWeight: 500 }}>
+                      English Voice: {screen.ttsEnglishAvailable === true ? 'Available' : 'Not installed on TV'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    {canMakeAnnouncement && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => setShowAnnouncementModal(true)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Megaphone size={14} />
+                        <span>Make Announcement</span>
+                      </button>
+                    )}
+
+                    {canManageAutoSpeak && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => setShowAutoSpeakModal(true)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Radio size={14} />
+                        <span>Auto-Speak Settings</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           )}
 
@@ -774,6 +833,33 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
           </button>
         </div>
       </div>
+
+      {showAnnouncementModal && (
+        <AnnouncementModal
+          isOpen={showAnnouncementModal}
+          targetType="single"
+          targetId={screen.id}
+          targetName={screen.name}
+          screens={[screen]}
+          onClose={() => setShowAnnouncementModal(false)}
+          onSuccess={() => onRefreshList()}
+        />
+      )}
+
+      {showAutoSpeakModal && (
+        <AutoSpeakModal
+          isOpen={showAutoSpeakModal}
+          targetType="single"
+          targetId={screen.id}
+          targetName={screen.name}
+          screens={[screen]}
+          initialEnabled={screen.autoSpeakEnabled ?? true}
+          initialIntervalMinutes={screen.autoSpeakIntervalMinutes ?? 5}
+          initialLanguage={screen.autoSpeakLanguage ?? 'both'}
+          onClose={() => setShowAutoSpeakModal(false)}
+          onSuccess={() => onRefreshList()}
+        />
+      )}
     </div>
   );
 };

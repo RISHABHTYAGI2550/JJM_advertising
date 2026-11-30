@@ -44,6 +44,8 @@ export class DepartmentRepository {
       leaveMessage: r.leave_message || DEFAULT_LEAVE_MESSAGE,
       leaveShowTiming: r.leave_show_timing !== 0,
       leaveTimingText: r.leave_timing_text || '',
+      customSpeechTextHindi: r.custom_speech_text_hindi || null,
+      customSpeechTextEnglish: r.custom_speech_text_english || null,
       status: r.status as 'active' | 'inactive',
       createdAt: r.created_at,
     };
@@ -180,6 +182,26 @@ export class DepartmentRepository {
     const nextFloorId = updated.floorId ?? null;
     const nextFloorText = nextFloorId ? (updated.floor || 'Unassigned').trim() || 'Unassigned' : 'Unassigned';
 
+    // Auto-reset custom speech text only if leave, schedule, doctor name, or off-hours message values actually change
+    const scheduleOrLeaveChanged =
+      (updated.leaveFrom || null) !== (current.leaveFrom || null) ||
+      (updated.leaveTill || null) !== (current.leaveTill || null) ||
+      (updated.leaveMessage || DEFAULT_LEAVE_MESSAGE).trim() !== (current.leaveMessage || DEFAULT_LEAVE_MESSAGE).trim() ||
+      Boolean(updated.leaveEnabled) !== Boolean(current.leaveEnabled) ||
+      Boolean(updated.scheduleEnabled) !== Boolean(current.scheduleEnabled) ||
+      JSON.stringify(updated.visitingDays ?? DEFAULT_VISITING_DAYS) !== JSON.stringify(current.visitingDays ?? DEFAULT_VISITING_DAYS) ||
+      JSON.stringify(updated.visitingSlots ?? DEFAULT_VISITING_SLOTS) !== JSON.stringify(current.visitingSlots ?? DEFAULT_VISITING_SLOTS) ||
+      (updated.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE).trim() !== (current.offHoursMessage || DEFAULT_OFF_HOURS_MESSAGE).trim() ||
+      (updated.doctorName || '').trim() !== (current.doctorName || '').trim();
+
+    const nextSpeechHi = updates.customSpeechTextHindi !== undefined
+      ? updates.customSpeechTextHindi
+      : (scheduleOrLeaveChanged ? null : current.customSpeechTextHindi || null);
+
+    const nextSpeechEn = updates.customSpeechTextEnglish !== undefined
+      ? updates.customSpeechTextEnglish
+      : (scheduleOrLeaveChanged ? null : current.customSpeechTextEnglish || null);
+
     sqlite.prepare(`
       UPDATE departments
       SET name = ?, code = ?, floor_id = ?, floor = ?, doctor_name = ?, description = ?,
@@ -188,6 +210,7 @@ export class DepartmentRepository {
           off_hours_title = ?, off_hours_message = ?,
           leave_enabled = ?, leave_from = ?, leave_till = ?,
           leave_title = ?, leave_message = ?, leave_show_timing = ?, leave_timing_text = ?,
+          custom_speech_text_hindi = ?, custom_speech_text_english = ?,
           status = ?
       WHERE id = ?
     `).run(
@@ -211,6 +234,8 @@ export class DepartmentRepository {
       (updated.leaveMessage || DEFAULT_LEAVE_MESSAGE).trim() || DEFAULT_LEAVE_MESSAGE,
       updated.leaveShowTiming !== false ? 1 : 0,
       (updated.leaveTimingText || '').trim(),
+      nextSpeechHi || null,
+      nextSpeechEn || null,
       updated.status,
       id
     );

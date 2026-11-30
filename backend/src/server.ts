@@ -58,8 +58,9 @@ const HOST = process.env.HOST || '0.0.0.0';
 
 import { sqlite } from './db/sqlite';
 
-// --- CORS: Allow production domains (Vercel, Render), preview branches + local dev ---
+// --- CORS: Allow production domains (Vercel, Render, VPS), preview branches + local dev ---
 const ALLOWED_ORIGINS = [
+  'https://tvads.jjmhospitalkashipur.com',
   'https://jjm-advertising.vercel.app',
   'https://jjm-advertising.onrender.com',
   'https://jjm-admin.onrender.com',
@@ -473,6 +474,11 @@ io.on('connection', (socket) => {
     queueLastUpdateAt,
     isForeground,
     deviceMetadata,
+    actualVolume,
+    actualMuted,
+    isVolumeFixed,
+    ttsHindiAvailable,
+    ttsEnglishAvailable,
   }) => {
     if (screenId) {
       const screen = screenRepo.getById(screenId);
@@ -499,6 +505,11 @@ io.on('connection', (socket) => {
           playerVersion: playerVersion || '1.0.0',
           healthStatus,
           deviceMetadata: mergedMetadata,
+          actualVolume: actualVolume !== undefined && actualVolume !== null ? Number(actualVolume) : undefined,
+          actualMuted: actualMuted !== undefined && actualMuted !== null ? Boolean(actualMuted) : undefined,
+          isVolumeFixed: isVolumeFixed !== undefined ? Boolean(isVolumeFixed) : undefined,
+          ttsHindiAvailable: ttsHindiAvailable !== undefined ? Boolean(ttsHindiAvailable) : undefined,
+          ttsEnglishAvailable: ttsEnglishAvailable !== undefined ? Boolean(ttsEnglishAvailable) : undefined,
         });
 
         emitAdminEvent(
@@ -512,6 +523,11 @@ io.on('connection', (socket) => {
             currentContent,
             doctorStatus,
             isForeground: isForeground !== undefined ? isForeground : true,
+            actualVolume: typeof actualVolume === 'number' ? actualVolume : screen.actualVolume,
+            actualMuted: typeof actualMuted === 'boolean' ? actualMuted : screen.actualMuted,
+            isVolumeFixed: typeof isVolumeFixed === 'boolean' ? isVolumeFixed : screen.isVolumeFixed,
+            ttsHindiAvailable: ttsHindiAvailable !== undefined ? Boolean(ttsHindiAvailable) : screen.ttsHindiAvailable,
+            ttsEnglishAvailable: ttsEnglishAvailable !== undefined ? Boolean(ttsEnglishAvailable) : screen.ttsEnglishAvailable,
           },
           (p) => canAccessScreenSocketTelemetry(p, screen, screenId)
         );

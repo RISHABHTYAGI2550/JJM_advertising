@@ -23,6 +23,7 @@ import {
   DEFAULT_VISITING_SLOTS,
   evaluateDoctorSchedule,
 } from './visitingHours';
+import { generateNoticeSpeechTexts } from './noticeSpeech';
 import { getSystemNow } from '../utils/testClock';
 
 export class ResolverService {
@@ -198,6 +199,15 @@ export class ResolverService {
         nightlyRestartTime: appSettings.nightlyRestartTime,
         kioskLock: appSettings.kioskLock,
         emergencySoundEnabled: appSettings.emergencySoundEnabled,
+        sound: {
+          volume: screen.desiredVolume !== undefined ? screen.desiredVolume : null,
+          muted: Boolean(screen.desiredMuted),
+        },
+        autoSpeak: {
+          enabled: screen.autoSpeakEnabled !== false,
+          intervalMinutes: Math.max(1, screen.autoSpeakIntervalMinutes || 5),
+          language: screen.autoSpeakLanguage || 'both',
+        },
       },
     };
   }
@@ -238,6 +248,20 @@ export class ResolverService {
       now
     );
 
+    const autoSpeech = generateNoticeSpeechTexts({
+      status: evaluation.status,
+      doctorName: department?.doctorName,
+      departmentName,
+      leaveFrom,
+      leaveTill,
+      leaveMessage,
+      visitingHours: scheduleEnabled ? evaluation.timing : undefined,
+      nextVisit: evaluation.next,
+    });
+
+    const speechTextHindi = (department?.customSpeechTextHindi || '').trim() || autoSpeech.hindi;
+    const speechTextEnglish = (department?.customSpeechTextEnglish || '').trim() || autoSpeech.english;
+
     return {
       name: department?.doctorName || '',
       departmentName,
@@ -253,6 +277,10 @@ export class ResolverService {
       leaveMessage,
       leaveShowTiming,
       leaveTimingText,
+      speechTextHindi,
+      speechTextEnglish,
+      autoSpeechTextHindi: autoSpeech.hindi,
+      autoSpeechTextEnglish: autoSpeech.english,
       ...evaluation,
     };
   }

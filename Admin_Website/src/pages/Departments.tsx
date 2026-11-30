@@ -13,12 +13,20 @@ import {
   AlertCircle,
   Clock,
   CalendarOff,
+  Volume2,
+  Megaphone,
+  Radio,
+  FileText,
 } from 'lucide-react';
 import { AuthUser, Department, Floor, Playlist, Screen } from '../types';
 import { api } from '../services/api';
 import { DOCTOR_NOTICE_THEMES } from '../utils/doctorThemes';
 import { DepartmentFormModal } from '../components/DepartmentFormModal';
 import { usePermissions } from '../context/PermissionContext';
+import { BulkSoundModal } from '../components/BulkSoundModal';
+import { NoticeSpeechModal } from '../components/NoticeSpeechModal';
+import { AnnouncementModal } from '../components/AnnouncementModal';
+import { AutoSpeakModal } from '../components/AutoSpeakModal';
 import {
   DEFAULT_LEAVE_MESSAGE,
   DEFAULT_LEAVE_TITLE,
@@ -54,6 +62,7 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   onNavigateToManageFloors,
 }) => {
   const {
+    user,
     can,
     canAny,
     filterAllowedDepartments,
@@ -74,6 +83,10 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   const canCreateEditLeave = can('departments.leave.edit');
   const canEndLeave = canAny(['departments.leave.end', 'departments.leave.edit']);
   const canLeaveSection = canCreateEditLeave || canEndLeave;
+  const canControlSound = can('screens.sound.control');
+  const canSpeakTemplate = can('screens.speech.speakTemplate');
+  const canMakeAnnouncement = can('screens.speech.makeAnnouncement');
+  const canManageAutoSpeak = can('screens.speech.manageAutoSpeak');
 
   const visibleDepartments = useMemo(
     () => filterAllowedDepartments(departments),
@@ -86,6 +99,10 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [selectedDeptDetail, setSelectedDeptDetail] = useState<Department | null>(null);
+  const [soundDept, setSoundDept] = useState<Department | null>(null);
+  const [noticeSpeechDept, setNoticeSpeechDept] = useState<Department | null>(null);
+  const [announcementDept, setAnnouncementDept] = useState<Department | null>(null);
+  const [autoSpeakDept, setAutoSpeakDept] = useState<Department | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const [pageError, setPageError] = useState<string | null>(null);
@@ -417,17 +434,30 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
       {visibleDepartments.length === 0 ? (
         <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
           <Building2 size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
-          <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
-            No Departments Configured
-          </h3>
-          <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 16px' }}>
-            Add a hospital department with its assigned doctor and HMS OPD queue URL to link TV displays.
-          </p>
-          {canCreateDept && (
-            <button className="btn btn-primary btn-sm" onClick={openAddModal}>
-              <Plus size={14} />
-              <span>Add Department</span>
-            </button>
+          {!user?.isSuperAdmin ? (
+            <>
+              <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+                No departments assigned
+              </h3>
+              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 0' }}>
+                No departments/screens assigned. Contact your administrator.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+                No Departments Configured
+              </h3>
+              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 16px' }}>
+                Add a hospital department with its assigned doctor and HMS OPD queue URL to link TV displays.
+              </p>
+              {canCreateDept && (
+                <button className="btn btn-primary btn-sm" onClick={openAddModal}>
+                  <Plus size={14} />
+                  <span>Add Department</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -656,22 +686,26 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
                 </div>
 
                 {/* Action Buttons */}
-                {(canEditDept || canDeleteDept || canViewDeptDetail) && (
+                {(canEditDept || canDeleteDept || canViewDeptDetail || canControlSound || canSpeakTemplate || canMakeAnnouncement || canManageAutoSpeak) && (
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '8px',
                       paddingTop: '12px',
                       borderTop: '1px solid var(--border)',
                     }}
                   >
-                    <div style={{ display: 'flex', gap: '6px' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                       {canEditDept && (
                         <button
+                          type="button"
                           className="btn btn-outline btn-sm"
                           onClick={(e) => openEditModal(dept, e)}
                           title="Edit Department"
+                          aria-label="Edit Department"
                         >
                           <Edit2 size={13} />
                         </button>
@@ -679,17 +713,83 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
 
                       {canDeleteDept && (
                         <button
+                          type="button"
                           className="btn btn-outline btn-sm"
                           onClick={(e) => handleDelete(dept.id, dept.name, e)}
                           title="Delete Department"
+                          aria-label="Delete Department"
                         >
                           <Trash2 size={13} color="var(--danger)" />
+                        </button>
+                      )}
+
+                      {canControlSound && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSoundDept(dept);
+                          }}
+                          title="Control TV Sound in Department"
+                          aria-label="Control TV Sound in Department"
+                        >
+                          <Volume2 size={13} />
+                        </button>
+                      )}
+
+                      {canSpeakTemplate && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setNoticeSpeechDept(dept);
+                          }}
+                          title="Preview / Edit / Speak Doctor Notice Announcement"
+                          aria-label="Preview / Edit / Speak Doctor Notice Announcement"
+                          style={{ color: 'var(--success)', borderColor: 'var(--success)' }}
+                        >
+                          <FileText size={13} />
+                        </button>
+                      )}
+
+                      {canMakeAnnouncement && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAnnouncementDept(dept);
+                          }}
+                          title="Make Announcement in Department"
+                          aria-label="Make Announcement in Department"
+                          style={{ color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                        >
+                          <Megaphone size={13} />
+                        </button>
+                      )}
+
+                      {canManageAutoSpeak && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAutoSpeakDept(dept);
+                          }}
+                          title="Department Auto-Speak Settings"
+                          aria-label="Department Auto-Speak Settings"
+                          style={{ color: 'var(--info, #3b82f6)', borderColor: 'var(--info, #3b82f6)' }}
+                        >
+                          <Radio size={13} />
                         </button>
                       )}
                     </div>
 
                     {canViewDeptDetail && (
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => setSelectedDeptDetail(dept)}
                       >
@@ -901,7 +1001,65 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
               </div>
             </div>
 
-            <div className="modal-footer">
+            <div
+              className="modal-footer"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {canControlSound && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setSoundDept(selectedDeptDetail)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <Volume2 size={13} />
+                    <span>TV Sound</span>
+                  </button>
+                )}
+
+                {canSpeakTemplate && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setNoticeSpeechDept(selectedDeptDetail)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--success)', borderColor: 'var(--success)' }}
+                  >
+                    <FileText size={13} />
+                    <span>Notice Speech</span>
+                  </button>
+                )}
+
+                {canMakeAnnouncement && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setAnnouncementDept(selectedDeptDetail)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                  >
+                    <Megaphone size={13} />
+                    <span>Announce</span>
+                  </button>
+                )}
+
+                {canManageAutoSpeak && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setAutoSpeakDept(selectedDeptDetail)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--info, #3b82f6)', borderColor: 'var(--info, #3b82f6)' }}
+                  >
+                    <Radio size={13} />
+                    <span>Auto-Speak</span>
+                  </button>
+                )}
+              </div>
               <button
                 className="btn btn-outline btn-sm"
                 onClick={() => setSelectedDeptDetail(null)}
@@ -1195,6 +1353,57 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {soundDept && (
+        <BulkSoundModal
+          key={`sound-${soundDept.id}`}
+          isOpen={!!soundDept}
+          targetType="department"
+          targetId={soundDept.id}
+          targetName={soundDept.name}
+          screens={visibleScreens}
+          onClose={() => setSoundDept(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
+
+      {noticeSpeechDept && (
+        <NoticeSpeechModal
+          key={`notice-${noticeSpeechDept.id}`}
+          isOpen={!!noticeSpeechDept}
+          departmentId={noticeSpeechDept.id}
+          departmentName={noticeSpeechDept.name}
+          screens={visibleScreens}
+          onClose={() => setNoticeSpeechDept(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
+
+      {announcementDept && (
+        <AnnouncementModal
+          key={`announce-${announcementDept.id}`}
+          isOpen={!!announcementDept}
+          targetType="department"
+          targetId={announcementDept.id}
+          targetName={announcementDept.name}
+          screens={visibleScreens}
+          onClose={() => setAnnouncementDept(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
+
+      {autoSpeakDept && (
+        <AutoSpeakModal
+          key={`autospeak-${autoSpeakDept.id}`}
+          isOpen={!!autoSpeakDept}
+          targetType="department"
+          targetId={autoSpeakDept.id}
+          targetName={autoSpeakDept.name}
+          screens={visibleScreens}
+          onClose={() => setAutoSpeakDept(null)}
+          onSuccess={() => onRefresh()}
+        />
       )}
     </div>
   );

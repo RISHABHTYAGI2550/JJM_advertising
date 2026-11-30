@@ -129,6 +129,16 @@ export class CommandService {
         });
       }
 
+      // If command was SET_VOLUME and TV acknowledged, store reported actual sound metrics
+      if (cmd.commandType === 'SET_VOLUME') {
+        screenRepo.update(screenId, {
+          actualVolume: resultPayload?.actualVolume !== undefined && resultPayload?.actualVolume !== null ? Number(resultPayload.actualVolume) : undefined,
+          actualMuted: resultPayload?.actualMuted !== undefined && resultPayload?.actualMuted !== null ? Boolean(resultPayload.actualMuted) : undefined,
+          isVolumeFixed: Boolean(resultPayload?.isVolumeFixed || resultPayload?.systemVolumeLocked),
+          soundErrorMessage: null,
+        });
+      }
+
       const scr = screenRepo.getById(cmd.screenId);
       emitAdminEvent(
         'command:status_updated',
@@ -159,6 +169,11 @@ export class CommandService {
     const cmd = commandRepo.markFailed(commandId, errorMessage);
     if (cmd) {
       Logger.command('FAILED', commandId, screenId, { errorMessage });
+      if (cmd.commandType === 'SET_VOLUME') {
+        screenRepo.update(screenId, {
+          soundErrorMessage: errorMessage,
+        });
+      }
       const scr = screenRepo.getById(cmd.screenId);
       emitAdminEvent(
         'command:status_updated',

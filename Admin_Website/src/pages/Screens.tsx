@@ -20,11 +20,18 @@ import {
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
+  Volume2,
+  VolumeX,
+  Megaphone,
 } from 'lucide-react';
 import { AuthUser, Screen, Department } from '../types';
 import { api } from '../services/api';
 import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
 import { usePermissions } from '../context/PermissionContext';
+import { ScreenSoundControl } from '../components/ScreenSoundControl';
+import { BulkSoundModal } from '../components/BulkSoundModal';
+import { AnnouncementModal } from '../components/AnnouncementModal';
+import { AutoSpeakModal } from '../components/AutoSpeakModal';
 
 interface ScreensPageProps {
   screens: Screen[];
@@ -44,6 +51,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
   onRefreshScreens,
 }) => {
   const {
+    user,
     can,
     canAny,
     filterAllowedScreens,
@@ -65,11 +73,28 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
   const canBringFront = can('screens.cmd.bringToFront');
   const canOpenPublicLink = can('screens.publicLink.open');
   const canDelete = can('screens.delete');
+  const canControlSound = can('screens.sound.control');
+  const canControlSoundAll = can('screens.sound.controlAll');
+  const canMakeAnnouncement = can('screens.speech.makeAnnouncement');
+  const canManageAutoSpeak = can('screens.speech.manageAutoSpeak');
+  const canAnnounceAllTvs = can('screens.speech.announceAllTvs');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedDoctor, setSelectedDoctor] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [showBulkSoundModal, setShowBulkSoundModal] = useState(false);
+  const [announcementTarget, setAnnouncementTarget] = useState<{
+    type: 'single' | 'department' | 'floor' | 'all';
+    id?: string;
+    name?: string;
+  } | null>(null);
+  const [autoSpeakTarget, setAutoSpeakTarget] = useState<{
+    type: 'single' | 'department' | 'floor' | 'all';
+    id?: string;
+    name?: string;
+    screen?: Screen;
+  } | null>(null);
 
   // Edit screen modal state
   const [editingScreen, setEditingScreen] = useState<Screen | null>(null);
@@ -306,12 +331,47 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           </p>
         </div>
 
-        {canPair && (
-          <button className="btn btn-primary" onClick={onOpenPairModal}>
-            <Plus size={15} />
-            <span>Pair New TV</span>
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {canControlSoundAll && (
+            <button
+              className="btn btn-secondary"
+              onClick={() => setShowBulkSoundModal(true)}
+              title="Control Sound on ALL Hospital TVs"
+            >
+              <Volume2 size={15} />
+              <span>All TVs Sound</span>
+            </button>
+          )}
+
+          {canAnnounceAllTvs && (
+            <button
+              className="btn btn-secondary"
+              onClick={() => setAnnouncementTarget({ type: 'all', name: 'All Hospital TVs' })}
+              title="Broadcast Custom Announcement on ALL Hospital TVs"
+            >
+              <Megaphone size={15} />
+              <span>All TVs Announcement</span>
+            </button>
+          )}
+
+          {canManageAutoSpeak && (
+            <button
+              className="btn btn-secondary"
+              onClick={() => setAutoSpeakTarget({ type: 'all', name: 'All Hospital TVs' })}
+              title="Configure Notice Auto-Speak for ALL Hospital TVs"
+            >
+              <Radio size={15} />
+              <span>All TVs Auto-Speak</span>
+            </button>
+          )}
+
+          {canPair && (
+            <button className="btn btn-primary" onClick={onOpenPairModal}>
+              <Plus size={15} />
+              <span>Pair New TV</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Top Statistics Cards (4 Cards) */}
@@ -460,7 +520,17 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
       </div>
 
       {/* Main Content: Table or Grid */}
-      {filteredScreens.length === 0 ? (
+      {visibleScreens.length === 0 && !user?.isSuperAdmin ? (
+        <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
+          <Tv size={36} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
+          <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+            No screens assigned
+          </h3>
+          <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            No departments/screens assigned. Contact your administrator.
+          </p>
+        </div>
+      ) : filteredScreens.length === 0 ? (
         <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
           <Tv size={36} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
           <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
@@ -602,6 +672,22 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {canControlSound && (
+                    <div style={{ marginTop: '10px' }}>
+                      <ScreenSoundControl screen={screen} onUpdated={onRefreshScreens} />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: '8px', fontSize: '11px', marginTop: '6px', flexWrap: 'wrap' }}>
+                    <span style={{ color: screen.ttsHindiAvailable === true ? 'var(--success)' : 'var(--danger)', fontWeight: 500 }}>
+                      Hindi Voice: {screen.ttsHindiAvailable === true ? 'Available' : 'Not installed'}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>•</span>
+                    <span style={{ color: screen.ttsEnglishAvailable === true ? 'var(--success)' : 'var(--danger)', fontWeight: 500 }}>
+                      English Voice: {screen.ttsEnglishAvailable === true ? 'Available' : 'Not installed'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Actions Toolbar */}
@@ -617,6 +703,39 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                   }}
                 >
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {canMakeAnnouncement && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAnnouncementTarget({ type: 'single', id: screen.id, name: screen.name });
+                        }}
+                        title="Make Remote Announcement"
+                        style={{ color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                      >
+                        <Megaphone size={13} />
+                      </button>
+                    )}
+
+                    {canManageAutoSpeak && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAutoSpeakTarget({
+                            type: 'single',
+                            id: screen.id,
+                            name: screen.name,
+                            screen,
+                          });
+                        }}
+                        title="Auto-Speak Settings"
+                        style={{ color: 'var(--info, #3b82f6)', borderColor: 'var(--info, #3b82f6)' }}
+                      >
+                        <Radio size={13} />
+                      </button>
+                    )}
+
                     {canQuickEditModal && (
                       <button
                         className="btn btn-outline btn-sm"
@@ -815,6 +934,37 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
                             <ExternalLink size={13} color="var(--primary)" />
                           </button>
                         )}
+                        {canMakeAnnouncement && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAnnouncementTarget({ type: 'single', id: screen.id, name: screen.name });
+                            }}
+                            title="Make Announcement"
+                            style={{ color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                          >
+                            <Megaphone size={13} />
+                          </button>
+                        )}
+                        {canManageAutoSpeak && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAutoSpeakTarget({
+                                type: 'single',
+                                id: screen.id,
+                                name: screen.name,
+                                screen,
+                              });
+                            }}
+                            title="Auto-Speak Settings"
+                            style={{ color: 'var(--info, #3b82f6)', borderColor: 'var(--info, #3b82f6)' }}
+                          >
+                            <Radio size={13} />
+                          </button>
+                        )}
                         {canQuickEditModal && (
                           <button
                             className="btn btn-outline btn-sm"
@@ -990,6 +1140,45 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {showBulkSoundModal && (
+        <BulkSoundModal
+          isOpen={showBulkSoundModal}
+          targetType="all"
+          screens={visibleScreens}
+          onClose={() => setShowBulkSoundModal(false)}
+          onSuccess={() => onRefreshScreens()}
+        />
+      )}
+
+      {announcementTarget && (
+        <AnnouncementModal
+          isOpen={!!announcementTarget}
+          targetType={announcementTarget.type}
+          targetId={announcementTarget.id}
+          targetName={announcementTarget.name}
+          screens={visibleScreens}
+          onClose={() => setAnnouncementTarget(null)}
+          onSuccess={() => {
+            onRefreshScreens();
+          }}
+        />
+      )}
+
+      {autoSpeakTarget && (
+        <AutoSpeakModal
+          isOpen={!!autoSpeakTarget}
+          targetType={autoSpeakTarget.type}
+          targetId={autoSpeakTarget.id}
+          targetName={autoSpeakTarget.name}
+          screens={visibleScreens}
+          initialEnabled={autoSpeakTarget.screen?.autoSpeakEnabled ?? true}
+          initialIntervalMinutes={autoSpeakTarget.screen?.autoSpeakIntervalMinutes ?? 5}
+          initialLanguage={autoSpeakTarget.screen?.autoSpeakLanguage ?? 'both'}
+          onClose={() => setAutoSpeakTarget(null)}
+          onSuccess={() => onRefreshScreens()}
+        />
       )}
     </div>
   );

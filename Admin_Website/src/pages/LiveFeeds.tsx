@@ -42,6 +42,7 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
   onSelectScreen,
 }) => {
   const {
+    user,
     can,
     filterAllowedScreens,
     filterAllowedDepartments,
@@ -300,7 +301,17 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
       </div>
 
       {/* Screen Feed Matrix */}
-      {filteredScreens.length === 0 ? (
+      {visibleScreens.length === 0 && !user?.isSuperAdmin ? (
+        <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
+          <Video size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
+          <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+            No screens assigned
+          </h3>
+          <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            No departments/screens assigned. Contact your administrator.
+          </p>
+        </div>
+      ) : filteredScreens.length === 0 ? (
         <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
           <Video size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
           <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../config/app_config.dart';
 import '../storage/storage_service.dart';
@@ -7,6 +8,10 @@ import '../../models/display_models.dart';
 
 class SocketService {
   static io.Socket? _socket;
+  static int _sessionToken = 0;
+  static int get currentSessionToken => _sessionToken;
+  @visibleForTesting
+  static bool disableConnectionForTest = false;
   static Timer? _heartbeatTimer;
   static String? _currentScreenId;
   static String? _currentContent = 'queue';
@@ -17,6 +22,11 @@ class SocketService {
   static bool _queueConnected = true;
   static bool _isForeground = true;
   static DateTime _queueLastUpdateAt = DateTime.now();
+  static int? _actualVolume;
+  static bool? _actualMuted;
+  static bool? _isVolumeFixed;
+  static bool? _ttsHindiAvailable;
+  static bool? _ttsEnglishAvailable;
 
   static Function(ResolvedConfig)? onConfigUpdate;
   static Function()? onReconcileRequested;
@@ -24,9 +34,10 @@ class SocketService {
   static Function()? onUnpaired;
   static Function(bool isConnected)? onConnectionChanged;
   static Function(Map<String, dynamic>? announcement)? onEmergencyUpdate;
+  static Function(Map<String, dynamic> data)? onEmergencyVoiceControl;
   static Function()? onRequestSnapshot;
 
-  static Future<void> init({
+  static Future<int> init({
     String? screenId,
     String? deviceToken,
     String? pairingCode,
@@ -37,9 +48,15 @@ class SocketService {
     _currentScreenId = screenId;
     _appliedConfigVersion = appliedConfigVersion;
     _mediaManifestVersion = mediaManifestVersion;
+    final int myToken = ++_sessionToken;
     final baseUrl = await ApiService.getBaseUrl();
 
     disconnect();
+    _sessionToken = myToken;
+
+    if (disableConnectionForTest) {
+      return myToken;
+    }
 
     try {
       _socket = io.io(
@@ -48,8 +65,10 @@ class SocketService {
             .setTransports(['websocket', 'polling'])
             .enableAutoConnect()
             .enableReconnection()
+            .enableForceNew()
             .setReconnectionDelay(2000)
-            .setReconnectionAttempts(999)
+            .setReconnectionDelayMax(30000)
+            .setTimeout(15000)
             .build(),
       );
 
@@ -71,6 +90,14 @@ class SocketService {
       });
 
       _socket!.onDisconnect((_) {
+        onConnectionChanged?.call(false);
+      });
+
+      _socket!.onConnectError((_) {
+        onConnectionChanged?.call(false);
+      });
+
+      _socket!.onReconnectError((_) {
         onConnectionChanged?.call(false);
       });
 
@@ -148,6 +175,12 @@ class SocketService {
         onEmergencyUpdate?.call(null);
       });
 
+      _socket!.on('emergency:voice_control', (data) {
+        if (onEmergencyVoiceControl != null && data != null && data is Map) {
+          onEmergencyVoiceControl!(Map<String, dynamic>.from(data));
+        }
+      });
+
       // Unpair listener
       _socket!.on('screen:unpaired', (data) {
         final Map map = data is Map ? data : {};
@@ -156,6 +189,7 @@ class SocketService {
         }
       });
     } catch (_) {}
+    return myToken;
   }
 
   // Notify server of STAGE: APPLIED
@@ -212,6 +246,11 @@ class SocketService {
     bool? queueConnected,
     DateTime? queueLastUpdate,
     bool? isForeground,
+    int? actualVolume,
+    bool? actualMuted,
+    bool? isVolumeFixed,
+    bool? ttsHindiAvailable,
+    bool? ttsEnglishAvailable,
   }) {
     if (content != null) _currentContent = content;
     if (doctorStatus != null) _doctorStatus = doctorStatus;
@@ -220,6 +259,11 @@ class SocketService {
     if (queueConnected != null) _queueConnected = queueConnected;
     if (queueLastUpdate != null) _queueLastUpdateAt = queueLastUpdate;
     if (isForeground != null) _isForeground = isForeground;
+    if (actualVolume != null) _actualVolume = actualVolume;
+    if (actualMuted != null) _actualMuted = actualMuted;
+    if (isVolumeFixed != null) _isVolumeFixed = isVolumeFixed;
+    if (ttsHindiAvailable != null) _ttsHindiAvailable = ttsHindiAvailable;
+    if (ttsEnglishAvailable != null) _ttsEnglishAvailable = ttsEnglishAvailable;
 
     if (heartbeatSeconds != null && heartbeatSeconds >= 5 && heartbeatSeconds != _heartbeatSeconds) {
       _heartbeatSeconds = heartbeatSeconds;
@@ -243,6 +287,11 @@ class SocketService {
           'queueConnected': _queueConnected,
           'isForeground': _isForeground,
           'queueLastUpdateAt': _queueLastUpdateAt.toIso8601String(),
+          'actualVolume': _actualVolume,
+          'actualMuted': _actualMuted,
+          'isVolumeFixed': _isVolumeFixed,
+          'ttsHindiAvailable': _ttsHindiAvailable,
+          'ttsEnglishAvailable': _ttsEnglishAvailable,
         });
       }
     });
@@ -257,7 +306,10 @@ class SocketService {
     }
   }
 
-  static void disconnect() {
+  static void disconnect({int? onlyIfSessionToken}) {
+    if (onlyIfSessionToken != null && onlyIfSessionToken != _sessionToken) {
+      return;
+    }
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _socket?.dispose();

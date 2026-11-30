@@ -54,4 +54,90 @@ class KioskChannel {
       await _channel.invokeMethod('setKeepScreenOn', {'enabled': enabled});
     } catch (_) {}
   }
+
+  /// Gets current system audio metrics: volume 0-100%, muted status, isVolumeFixed
+  static Future<Map<String, dynamic>> getVolume() async {
+    if (kIsWeb) return {'volume': 100, 'muted': false, 'isVolumeFixed': false};
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>('getVolume');
+      return res ?? {'volume': 100, 'muted': false, 'isVolumeFixed': false};
+    } catch (e) {
+      debugPrint('[KioskChannel] getVolume failed: $e');
+      return {'volume': 100, 'muted': false, 'isVolumeFixed': false};
+    }
+  }
+
+  /// Sets system stream music volume percentage 0-100%
+  static Future<Map<String, dynamic>> setVolume(int volume) async {
+    if (kIsWeb) return {'success': true, 'volume': volume, 'systemVolumeLocked': false, 'isVolumeFixed': false};
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>('setVolume', {'volume': volume});
+      return res ?? {'success': true, 'volume': volume, 'systemVolumeLocked': false, 'isVolumeFixed': false};
+    } catch (e) {
+      debugPrint('[KioskChannel] setVolume failed: $e');
+      return {'success': false, 'error': e.toString(), 'systemVolumeLocked': true, 'isVolumeFixed': false};
+    }
+  }
+
+  /// Sets system stream music mute state
+  static Future<Map<String, dynamic>> setMute(bool muted) async {
+    if (kIsWeb) return {'success': true, 'muted': muted, 'systemVolumeLocked': false, 'isVolumeFixed': false};
+    try {
+      final method = muted ? 'mute' : 'unmute';
+      final res = await _channel.invokeMapMethod<String, dynamic>(method);
+      return res ?? {'success': true, 'muted': muted, 'systemVolumeLocked': false, 'isVolumeFixed': false};
+    } catch (e) {
+      debugPrint('[KioskChannel] setMute failed: $e');
+      return {'success': false, 'error': e.toString(), 'systemVolumeLocked': true, 'isVolumeFixed': false};
+    }
+  }
+
+  /// Checks if hardware/system volume is fixed
+  static Future<bool> isVolumeFixed() async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('isVolumeFixed');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Checks installed TTS voices (Hindi, English) on TV Android system
+  static Future<Map<String, dynamic>> checkTtsVoices() async {
+    if (kIsWeb) {
+      return {'hindi': true, 'english': true, 'ready': true, 'engine': 'browser'};
+    }
+    try {
+      final res = await _channel
+          .invokeMapMethod<String, dynamic>('checkTtsVoices')
+          .timeout(const Duration(seconds: 5));
+      return res ?? {'hindi': false, 'english': false, 'ready': false, 'engine': 'unknown'};
+    } catch (e) {
+      debugPrint('[KioskChannel] checkTtsVoices failed: $e');
+      return {'hindi': false, 'english': false, 'ready': false, 'error': e.toString()};
+    }
+  }
+
+  /// Requests transient audio focus so ad/queue audio is ducked/silenced
+  static Future<bool> requestAudioFocus() async {
+    if (kIsWeb) return true;
+    try {
+      final res = await _channel.invokeMethod<bool>('requestAudioFocus');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Abandons transient audio focus to restore previous audio state
+  static Future<bool> abandonAudioFocus() async {
+    if (kIsWeb) return true;
+    try {
+      final res = await _channel.invokeMethod<bool>('abandonAudioFocus');
+      return res ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
 }

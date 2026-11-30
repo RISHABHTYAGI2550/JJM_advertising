@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import '../storage/storage_service.dart';
@@ -10,90 +11,107 @@ class ReconciliationResult {
   final int mediaManifestVersion;
   final Map<String, dynamic>? activeEmergency;
   final List<dynamic> pendingCommands;
+  final bool isUnknownPairing;
+  final String? errorMessage;
 
   ReconciliationResult({
     this.config,
-    required this.configVersion,
-    required this.mediaManifestVersion,
+    this.configVersion = 0,
+    this.mediaManifestVersion = 0,
     this.activeEmergency,
-    required this.pendingCommands,
+    this.pendingCommands = const [],
+    this.isUnknownPairing = false,
+    this.errorMessage,
   });
 }
 
+enum HeartbeatStatus { ok, unknownPairing, transientError }
+
 class ApiService {
+  static const Duration healthTimeout = Duration(seconds: 8);
+  static const Duration requestTimeout = Duration(seconds: 8);
+
   static String? _resolvedBaseUrl;
+  static bool _urlSyncedThisRun = false;
+  static http.Client _httpClient = http.Client();
 
-  static Future<String> getBaseUrl() async {
-    if (_resolvedBaseUrl != null) return _resolvedBaseUrl!;
-
-    final saved = await StorageService.getBackendUrl();
-    if (saved != null && saved.isNotEmpty) {
-      if (await _testHealth(saved)) {
-        _resolvedBaseUrl = saved;
-        return saved;
-      }
-    }
-
-    // Auto-discover candidate behind the scenes
-    final candidates = [
-      AppConfig.defaultBackendUrl,
-      ...AppConfig.candidateUrls,
-    ];
-
-    for (final candidate in candidates) {
-      if (await _testHealth(candidate)) {
-        _resolvedBaseUrl = candidate;
-        await StorageService.saveBackendUrl(candidate);
-        return candidate;
-      }
-    }
-
-    return AppConfig.defaultBackendUrl;
+  @visibleForTesting
+  static void setHttpClientForTest(http.Client client) {
+    _httpClient = client;
   }
 
-  static Future<bool> _testHealth(String base) async {
+  @visibleForTesting
+  static void resetForTest() {
+    _resolvedBaseUrl = null;
+    _urlSyncedThisRun = false;
+    _httpClient = http.Client();
+  }
+
+  /// Always returns the single configured base URL (and replaces any differing saved URL).
+  /// Never switches to or saves another server on health or network failures.
+  static Future<String> getBaseUrl() async {
+    final configured = AppConfig.defaultBackendUrl;
+    if (_resolvedBaseUrl == configured && _urlSyncedThisRun) {
+      return configured;
+    }
+    await StorageService.syncBackendUrlWithConfig();
+    _resolvedBaseUrl = configured;
+    _urlSyncedThisRun = true;
+    return configured;
+  }
+
+  /// Checks `/api/health` on the configured base URL with an 8-second timeout.
+  static Future<bool> checkHealth() async {
+    final base = await getBaseUrl();
     try {
-      final res = await http.get(Uri.parse('$base/api/health')).timeout(const Duration(milliseconds: 1800));
+      final res = await _httpClient
+          .get(Uri.parse('$base/api/health'))
+          .timeout(healthTimeout);
       return res.statusCode == 200;
     } catch (_) {
       return false;
     }
   }
 
-  // Request new pairing session from backend with auto discovery
+  static String? _extractUnknownPairingMessage(int statusCode, String body) {
+    if (statusCode != 404 && statusCode != 410) return null;
+    try {
+      final data = jsonDecode(body);
+      if (data is Map && data['success'] == false) {
+        return data['message']?.toString() ?? 'Screen not registered on server';
+      }
+    } catch (_) {
+      // Proxy/HTML error page (e.g. nginx 404/502) -> treat as transient error, not unpair
+    }
+    return null;
+  }
+
+  // Request new pairing session from the single configured backend URL
   static Future<Map<String, dynamic>?> requestPairingSession({
     String? socketId,
     Map<String, dynamic>? metadata,
   }) async {
-    final candidates = <String>[
-      if (_resolvedBaseUrl != null) _resolvedBaseUrl!,
-      await StorageService.getBackendUrl() ?? '',
-      AppConfig.defaultBackendUrl,
-      ...AppConfig.candidateUrls,
-    ].where((u) => u.isNotEmpty).toSet().toList();
+    try {
+      final baseUrl = await getBaseUrl();
+      final url = Uri.parse('$baseUrl/api/screens/pair-session');
+      final res = await _httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'socketId': socketId,
+              'deviceMetadata': metadata ?? {'platform': 'Android TV', 'version': AppConfig.appVersion},
+            }),
+          )
+          .timeout(requestTimeout);
 
-    for (final baseUrl in candidates) {
-      try {
-        final url = Uri.parse('$baseUrl/api/screens/pair-session');
-        final res = await http.post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'socketId': socketId,
-            'deviceMetadata': metadata ?? {'platform': 'Android TV', 'version': AppConfig.appVersion},
-          }),
-        ).timeout(const Duration(seconds: 3));
-
-        if (res.statusCode == 200) {
-          final data = jsonDecode(res.body);
-          if (data != null && data['session'] != null) {
-            _resolvedBaseUrl = baseUrl;
-            await StorageService.saveBackendUrl(baseUrl);
-            return data['session'];
-          }
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data != null && data['session'] != null) {
+          return Map<String, dynamic>.from(data['session'] as Map);
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
     return null;
   }
 
@@ -102,7 +120,7 @@ class ApiService {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/display/settings');
-      final res = await http.get(url).timeout(const Duration(seconds: 4));
+      final res = await _httpClient.get(url).timeout(requestTimeout);
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data['success'] == true && data['settings'] is Map) {
@@ -118,7 +136,11 @@ class ApiService {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/display/$screenId/config');
-      final res = await http.get(url).timeout(const Duration(seconds: 8));
+      final res = await _httpClient.get(url).timeout(requestTimeout);
+
+      if (_extractUnknownPairingMessage(res.statusCode, res.body) != null) {
+        return null;
+      }
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
@@ -141,15 +163,25 @@ class ApiService {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/display/$screenId/reconcile');
-      final res = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'appliedConfigVersion': appliedConfigVersion,
-          'mediaManifestVersion': mediaManifestVersion,
-          'playerVersion': AppConfig.appVersion,
-        }),
-      ).timeout(const Duration(seconds: 8));
+      final res = await _httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'appliedConfigVersion': appliedConfigVersion,
+              'mediaManifestVersion': mediaManifestVersion,
+              'playerVersion': AppConfig.appVersion,
+            }),
+          )
+          .timeout(requestTimeout);
+
+      final unknownMsg = _extractUnknownPairingMessage(res.statusCode, res.body);
+      if (unknownMsg != null) {
+        return ReconciliationResult(
+          isUnknownPairing: true,
+          errorMessage: unknownMsg,
+        );
+      }
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
@@ -181,11 +213,13 @@ class ApiService {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/screens/$screenId/commands/$commandId/ack');
-      await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'resultPayload': resultPayload ?? {}}),
-      ).timeout(const Duration(seconds: 5));
+      await _httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'resultPayload': resultPayload ?? {}}),
+          )
+          .timeout(requestTimeout);
     } catch (_) {}
   }
 
@@ -198,16 +232,18 @@ class ApiService {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/screens/$screenId/commands/$commandId/fail');
-      await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'errorMessage': errorMessage}),
-      ).timeout(const Duration(seconds: 5));
+      await _httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'errorMessage': errorMessage}),
+          )
+          .timeout(requestTimeout);
     } catch (_) {}
   }
 
   // Enhanced HTTP Fallback Heartbeat with rich diagnostics
-  static Future<void> sendHeartbeat({
+  static Future<HeartbeatStatus> sendHeartbeat({
     required String screenId,
     required String currentContent,
     String? doctorStatus,
@@ -215,23 +251,43 @@ class ApiService {
     int? mediaManifestVersion,
     bool? queueConnected,
     String? queueLastUpdateAt,
+    int? actualVolume,
+    bool? actualMuted,
+    bool? isVolumeFixed,
+    bool? ttsHindiAvailable,
+    bool? ttsEnglishAvailable,
   }) async {
     try {
       final baseUrl = await getBaseUrl();
       final url = Uri.parse('$baseUrl/api/display/$screenId/heartbeat');
-      await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'currentContent': currentContent,
-          if (doctorStatus != null) 'doctorStatus': doctorStatus,
-          'playerVersion': AppConfig.appVersion,
-          'appliedConfigVersion': appliedConfigVersion,
-          'mediaManifestVersion': mediaManifestVersion,
-          'queueConnected': queueConnected,
-          'queueLastUpdateAt': queueLastUpdateAt,
-        }),
-      ).timeout(const Duration(seconds: 5));
+      final res = await _httpClient
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'currentContent': currentContent,
+              if (doctorStatus != null) 'doctorStatus': doctorStatus,
+              'playerVersion': AppConfig.appVersion,
+              'appliedConfigVersion': appliedConfigVersion,
+              'mediaManifestVersion': mediaManifestVersion,
+              'queueConnected': queueConnected,
+              'queueLastUpdateAt': queueLastUpdateAt,
+              if (actualVolume != null) 'actualVolume': actualVolume,
+              if (actualMuted != null) 'actualMuted': actualMuted,
+              if (isVolumeFixed != null) 'isVolumeFixed': isVolumeFixed,
+              if (ttsHindiAvailable != null) 'ttsHindiAvailable': ttsHindiAvailable,
+              if (ttsEnglishAvailable != null) 'ttsEnglishAvailable': ttsEnglishAvailable,
+            }),
+          )
+          .timeout(requestTimeout);
+
+      if (_extractUnknownPairingMessage(res.statusCode, res.body) != null) {
+        return HeartbeatStatus.unknownPairing;
+      }
+      if (res.statusCode == 200) {
+        return HeartbeatStatus.ok;
+      }
     } catch (_) {}
+    return HeartbeatStatus.transientError;
   }
 }

@@ -9,6 +9,9 @@ import 'screens/display/display_engine.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Ensure any stale saved server URL (e.g. old Render/localhost URL) is replaced on startup
+  await StorageService.syncBackendUrlWithConfig();
+
   // Fullscreen TV Kiosk mode (hide navigation and status bars)
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   await SystemChrome.setPreferredOrientations([

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Tv,
   Megaphone,
@@ -14,6 +14,8 @@ import {
   Clock,
   ExternalLink,
   ShieldAlert,
+  Building2,
+  Info,
 } from 'lucide-react';
 import { AuthUser, Screen, Department, MediaItem, Campaign } from '../types';
 import { formatScreenContentLabel } from '../utils/visitingHours';
@@ -38,6 +40,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   departments,
   media,
   campaigns,
+  currentUser,
   onSelectScreen,
   onOpenPairModal,
   onOpenGlobalModal,
@@ -45,6 +48,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onRefresh,
 }) => {
   const {
+    user: ctxUser,
     can,
     canAccessPage: canOpenPage,
     filterAllowedScreens,
@@ -53,13 +57,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
     filterAllowedCampaigns,
   } = usePermissions();
 
+  const activeUser = currentUser || ctxUser;
   const allowedScreens = filterAllowedScreens(screens);
   const allowedDepts = filterAllowedDepartments(departments);
   const allowedMedia = filterAllowedMedia(media);
   const allowedCampaigns = filterAllowedCampaigns(campaigns);
 
   const canViewKpis = can('dashboard.kpis.view');
-  const canSeeScreensKpi = can('screens.view') || can('dashboard.screenOverview.view');
   const canSeeCampaignsKpi = can('campaigns.view');
   const canSeeMediaKpi = can('media.view') || can('dashboard.broadcastWidget');
   const canOneClick = can('dashboard.oneClickBroadcast') && can('campaigns.globalBroadcast');
@@ -95,14 +99,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastFeedback, setBroadcastFeedback] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (
+      (broadcastTarget === 'all' && !canTargetAll) ||
+      (broadcastTarget === 'department' && !canTargetDept) ||
+      (broadcastTarget === 'screen' && !canTargetScreen)
+    ) {
+      setBroadcastTarget(defaultTarget);
+      setSelectedTargetIds([]);
+    }
+  }, [broadcastTarget, canTargetAll, canTargetDept, canTargetScreen, defaultTarget]);
+
   const handleCreateBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsBroadcasting(true);
     setBroadcastFeedback(null);
     try {
-      const selectedMedia = media.find((m) => m.id === broadcastMediaId) || media[0];
+      const selectedMedia = allowedMedia.find((m) => m.id === broadcastMediaId) || allowedMedia[0];
       if (!selectedMedia) {
-        throw new Error('Please upload or select a media asset first');
+        throw new Error('Please upload or select an accessible media asset first');
       }
 
       if (broadcastTarget === 'all') {
@@ -115,7 +130,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
         });
       } else {
         const isVideo = selectedMedia.type === 'video';
-        const finalTargetIds = selectedTargetIds.length > 0 ? selectedTargetIds : [(broadcastTarget === 'department' ? departments[0]?.id : screens[0]?.id)];
+        const fallbackId = broadcastTarget === 'department' ? allowedDepts[0]?.id : allowedScreens[0]?.id;
+        const finalTargetIds = selectedTargetIds.length > 0 ? selectedTargetIds : fallbackId ? [fallbackId] : [];
+        if (finalTargetIds.length === 0) {
+          throw new Error(`Please select at least one permitted ${broadcastTarget}`);
+        }
         
         await api.post('/campaigns', {
           name: broadcastTitle,
@@ -192,8 +211,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
+      {/* Data Access Empty Scope Helper */}
+      {!activeUser?.isSuperAdmin &&
+        allowedDepts.length === 0 &&
+        allowedScreens.length === 0 &&
+        allowedCampaigns.length === 0 &&
+        allowedMedia.length === 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '10px',
+              padding: '12px 16px',
+              borderRadius: 'var(--radius-md)',
+              backgroundColor: '#EFF6FF',
+              border: '1px solid #BFDBFE',
+              color: '#1E40AF',
+              fontSize: '13px',
+              lineHeight: 1.5,
+            }}
+          >
+            <Info size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <strong>No Data Access Assigned Yet:</strong> Your account currently has 0 departments, TVs, media
+              assets, or campaigns assigned in Data Access. Ask your Super Admin to grant resource access under{' '}
+              <strong>Users &amp; Roles → Permissions → Data Access</strong>.
+            </div>
+          </div>
+        )}
+
       {/* KPI Cards */}
-      {canViewKpis && (canSeeScreensKpi || canSeeCampaignsKpi || canSeeMediaKpi) && (
+      {canViewKpis && (
       <div
         style={{
           display: 'grid',
@@ -201,8 +249,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
           gap: '16px',
         }}
       >
-        {canSeeScreensKpi && (
-        <>
         {/* Total TVs */}
         <div className="card" style={{ padding: '18px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
@@ -217,7 +263,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {allowedScreens.length}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
-            Across OPDs & departments
+            {activeUser?.isSuperAdmin ? 'Across OPDs & departments' : 'In your assigned scope'}
           </div>
         </div>
 
@@ -257,8 +303,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {offlineCount === 0 ? 'Zero device alerts' : 'Check Wi-Fi or TV power'}
           </div>
         </div>
-        </>
-        )}
+
+        {/* Departments */}
+        <div className="card" style={{ padding: '18px 20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+            <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Departments
+            </span>
+            <div style={{ color: 'var(--primary)', backgroundColor: 'var(--primary-subtle)', padding: '6px', borderRadius: 'var(--radius-sm)' }}>
+              <Building2 size={16} />
+            </div>
+          </div>
+          <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--dark)', lineHeight: 1.1 }}>
+            {allowedDepts.length}
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
+            {activeUser?.isSuperAdmin ? 'Active hospital OPDs' : 'Assigned OPDs & clinics'}
+          </div>
+        </div>
 
         {/* Active Campaigns */}
         {canSeeCampaignsKpi && (
@@ -332,7 +394,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     className={broadcastTarget === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
                     style={{ width: '100%' }}
                   >
-                    All TVs ({screens.length})
+                    All TVs ({allowedScreens.length})
                   </button>
                 )}
                 {canTargetDept && (
@@ -526,7 +588,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={isBroadcasting || media.length === 0}
+                disabled={isBroadcasting || allowedMedia.length === 0}
                 style={{ marginTop: '4px' }}
               >
                 <Send size={15} />
@@ -565,12 +627,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     Display Fleet Synchronization
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                    {onlineCount} of {screens.length} TVs transmitting continuous heartbeat
+                    {onlineCount} of {allowedScreens.length} TVs transmitting continuous heartbeat
                   </div>
                 </div>
               </div>
               <span className="badge badge-purple">
-                {screens.length > 0 ? Math.round((onlineCount / screens.length) * 100) : 0}% Synced
+                {allowedScreens.length > 0 ? Math.round((onlineCount / allowedScreens.length) * 100) : 0}% Synced
               </span>
             </div>
 
@@ -657,19 +719,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
           )}
         </div>
 
-        {screens.length === 0 ? (
+        {allowedScreens.length === 0 ? (
           <div className="card" style={{ padding: '36px', textAlign: 'center' }}>
             <Tv size={36} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
             <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
-              No TV Displays Paired Yet
+              {screens.length === 0 ? 'No TV Displays Paired Yet' : 'No TV Displays in Your Scope'}
             </h3>
             <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '400px', margin: '4px auto 16px' }}>
-              Power on the Android TV player app and use the 6-digit pairing code to connect your first screen.
+              {screens.length === 0
+                ? 'Power on the Android TV player app and use the 6-digit pairing code to connect your first screen.'
+                : 'No TV screens are currently assigned within your Data Access scope.'}
             </p>
             {canPair && (
               <button className="btn btn-primary btn-sm" onClick={onOpenPairModal}>
                 <Tv size={14} />
-                <span>Pair Your First TV</span>
+                <span>{screens.length === 0 ? 'Pair Your First TV' : 'Pair New TV'}</span>
               </button>
             )}
           </div>

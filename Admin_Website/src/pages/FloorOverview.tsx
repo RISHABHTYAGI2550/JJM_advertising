@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Layers,
   Building,
+  Building2,
   CheckCircle2,
   ArrowUp,
   ArrowDown,
@@ -15,11 +16,19 @@ import {
   Check,
   X,
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Volume2,
+  Megaphone,
+  Radio,
 } from 'lucide-react';
 import { FloorOverviewTabId } from '../utils/adminRoutes';
 import { api } from '../services/api';
 import { DepartmentFormModal, UNASSIGNED_FLOOR_VALUE } from '../components/DepartmentFormModal';
 import { usePermissions } from '../context/PermissionContext';
+import { BulkSoundModal } from '../components/BulkSoundModal';
+import { AnnouncementModal } from '../components/AnnouncementModal';
+import { AutoSpeakModal } from '../components/AutoSpeakModal';
 
 interface FloorOverviewProps {
   screens: Screen[];
@@ -48,11 +57,13 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
   screens,
   departments,
   floors,
+  currentUser,
   onRefresh,
   activeTab: controlledTab,
   onTabChange,
 }) => {
   const {
+    user,
     can,
     canAny,
     getAllowedInnerTabs,
@@ -93,6 +104,10 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
       setInternalTab(tab);
     }
   };
+
+  const [soundFloor, setSoundFloor] = useState<any | null>(null);
+  const [announcementFloor, setAnnouncementFloor] = useState<any | null>(null);
+  const [autoSpeakFloor, setAutoSpeakFloor] = useState<any | null>(null);
 
   // Manage Floors tab states
   const [newFloorName, setNewFloorName] = useState('');
@@ -176,6 +191,62 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
 
     return groups;
   }, [sortedFloors, visibleDepartments, visibleScreens]);
+
+  // Collapsed floors state (persisted in localStorage per user)
+  const activeUserId = currentUser?.userId || user?.userId || 'default';
+  const [collapsedKeys, setCollapsedKeys] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(`jjm_floor_collapsed_${activeUserId}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(`jjm_floor_collapsed_${activeUserId}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          setCollapsedKeys(parsed);
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setCollapsedKeys([]);
+  }, [activeUserId]);
+
+  const saveCollapsedKeys = (newKeys: string[]) => {
+    setCollapsedKeys(newKeys);
+    try {
+      localStorage.setItem(`jjm_floor_collapsed_${activeUserId}`, JSON.stringify(newKeys));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleFloor = (floorKey: string) => {
+    const isCollapsed = collapsedKeys.includes(floorKey);
+    const updated = isCollapsed
+      ? collapsedKeys.filter((k) => k !== floorKey)
+      : [...collapsedKeys, floorKey];
+    saveCollapsedKeys(updated);
+  };
+
+  const handleExpandAll = () => {
+    saveCollapsedKeys([]);
+  };
+
+  const handleCollapseAll = () => {
+    saveCollapsedKeys(overviewGroups.map((g) => g.key));
+  };
 
   // Edit Departments tab filtered rows
   const filteredDepartments = useMemo(() => {
@@ -435,7 +506,17 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
       {/* TAB 1: OVERVIEW */}
       {activeTab === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {overviewGroups.length === 0 ? (
+          {visibleDepartments.length === 0 && !user?.isSuperAdmin ? (
+            <div className="card" style={{ padding: '40px', textAlign: 'center' }}>
+              <Building2 size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
+              <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+                No departments assigned
+              </h3>
+              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 0' }}>
+                No departments/screens assigned. Contact your administrator.
+              </p>
+            </div>
+          ) : overviewGroups.length === 0 ? (
             <div className="card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
               <Layers size={48} style={{ opacity: 0.2, margin: '0 auto 16px' }} />
               <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--dark)' }}>No Floors Configured</h3>
@@ -452,78 +533,214 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
               </button>
             </div>
           ) : (
-            overviewGroups.map((floor) => (
-              <div key={floor.key} className="card" style={{ overflow: 'hidden' }}>
-                {/* Floor Header */}
-                <div
-                  style={{
-                    padding: '16px 20px',
-                    backgroundColor: floor.isUnassigned ? '#FFF9ED' : 'var(--bg-secondary)',
-                    borderBottom: '1px solid var(--border)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: '12px',
-                  }}
+            <>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleExpandAll}
+                  style={{ fontSize: '12px' }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  Expand All
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleCollapseAll}
+                  style={{ fontSize: '12px' }}
+                >
+                  Collapse All
+                </button>
+              </div>
+
+              {overviewGroups.map((floor) => {
+                const isCollapsed = collapsedKeys.includes(floor.key);
+                const offlineCount = floor.totalScreens - floor.onlineScreens;
+
+                return (
+                  <div key={floor.key} className="card" style={{ overflow: 'hidden' }}>
+                    {/* Floor Header */}
                     <div
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={!isCollapsed}
+                      aria-controls={`floor-content-${floor.key}`}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button, a, input, select')) return;
+                        toggleFloor(floor.key);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          if ((e.target as HTMLElement).closest('button, a, input, select')) return;
+                          e.preventDefault();
+                          toggleFloor(floor.key);
+                        }
+                      }}
                       style={{
-                        width: '40px',
-                        height: '40px',
-                        borderRadius: '8px',
-                        backgroundColor: floor.isUnassigned ? '#FDECC8' : 'var(--primary-subtle)',
-                        color: floor.isUnassigned ? '#9A5B00' : 'var(--primary)',
+                        padding: '16px 20px',
+                        backgroundColor: floor.isUnassigned ? '#FFF9ED' : 'var(--bg-secondary)',
+                        borderBottom: isCollapsed ? 'none' : '1px solid var(--border)',
                         display: 'flex',
+                        justifyContent: 'space-between',
                         alignItems: 'center',
-                        justifyContent: 'center',
+                        flexWrap: 'wrap',
+                        gap: '12px',
+                        cursor: 'pointer',
+                        userSelect: 'none',
                       }}
                     >
-                      <Building size={20} />
-                    </div>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dark)' }}>{floor.name}</h2>
-                        {floor.isUnassigned && (
-                          <span
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <button
+                          type="button"
+                          aria-label={isCollapsed ? `Expand ${floor.name}` : `Collapse ${floor.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFloor(floor.key);
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: '4px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: 'var(--text-secondary)',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          {isCollapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
+                        </button>
+                        <div
+                          style={{
+                            width: '40px',
+                            height: '40px',
+                            borderRadius: '8px',
+                            backgroundColor: floor.isUnassigned ? '#FDECC8' : 'var(--primary-subtle)',
+                            color: floor.isUnassigned ? '#9A5B00' : 'var(--primary)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Building size={20} />
+                        </div>
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dark)' }}>{floor.name}</h2>
+                            {floor.isUnassigned && (
+                              <span
+                                style={{
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#FDECC8',
+                                  color: '#9A5B00',
+                                }}
+                              >
+                                Needs Floor Assignment
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', gap: '16px', marginTop: '2px' }}>
+                            <span>{floor.departments.length} {floor.departments.length === 1 ? 'Department' : 'Departments'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+                        <div style={{ textAlign: 'center' }}>
+                          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--dark)' }}>{floor.totalScreens}</div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Total TVs</div>
+                        </div>
+                        <div style={{ textAlign: 'center' }}>
+                          <div style={{ fontSize: '20px', fontWeight: 700, color: '#0E805E' }}>{floor.onlineScreens}</div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Online</div>
+                        </div>
+                        <div
+                          style={{
+                            textAlign: 'center',
+                            ...(offlineCount > 0
+                              ? {
+                                  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                                  padding: '4px 10px',
+                                  borderRadius: '6px',
+                                  border: '1px solid rgba(239, 68, 68, 0.25)',
+                                }
+                              : {
+                                  padding: '4px 10px',
+                                }),
+                          }}
+                        >
+                          <div style={{ fontSize: '20px', fontWeight: 700, color: offlineCount > 0 ? 'var(--danger)' : 'var(--dark)' }}>
+                            {offlineCount}
+                          </div>
+                          <div
                             style={{
                               fontSize: '11px',
-                              fontWeight: 600,
-                              padding: '2px 8px',
-                              borderRadius: '999px',
-                              backgroundColor: '#FDECC8',
-                              color: '#9A5B00',
+                              color: offlineCount > 0 ? 'var(--danger)' : 'var(--text-secondary)',
+                              textTransform: 'uppercase',
+                              fontWeight: offlineCount > 0 ? 700 : 500,
                             }}
                           >
-                            Needs Floor Assignment
-                          </span>
+                            Offline
+                          </div>
+                        </div>
+
+                        {can('screens.sound.control') && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSoundFloor(floor);
+                            }}
+                            title={`Control TV Sound for ${floor.name}`}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <Volume2 size={13} />
+                            <span>Sound</span>
+                          </button>
+                        )}
+
+                        {can('screens.speech.makeAnnouncement') && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAnnouncementFloor(floor);
+                            }}
+                            title={`Make Announcement on ${floor.name}`}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--primary)', borderColor: 'var(--primary)' }}
+                          >
+                            <Megaphone size={13} />
+                            <span>Announce</span>
+                          </button>
+                        )}
+
+                        {can('screens.speech.manageAutoSpeak') && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAutoSpeakFloor(floor);
+                            }}
+                            title={`Notice Auto-Speak Settings for ${floor.name}`}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--info, #3b82f6)', borderColor: 'var(--info, #3b82f6)' }}
+                          >
+                            <Radio size={13} />
+                            <span>Auto-Speak</span>
+                          </button>
                         )}
                       </div>
-                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', gap: '16px', marginTop: '2px' }}>
-                        <span>{floor.departments.length} {floor.departments.length === 1 ? 'Department' : 'Departments'}</span>
-                      </div>
                     </div>
-                  </div>
 
-                  <div style={{ display: 'flex', gap: '16px' }}>
-                    <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--dark)' }}>{floor.totalScreens}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Total TVs</div>
-                    </div>
-                    <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: '#0E805E' }}>{floor.onlineScreens}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Online</div>
-                    </div>
-                    <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--danger)' }}>{floor.totalScreens - floor.onlineScreens}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Offline</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Departments inside Floor */}
-                <div style={{ padding: '20px' }}>
+                    {/* Departments inside Floor */}
+                    {!isCollapsed && (
+                      <div id={`floor-content-${floor.key}`} style={{ padding: '20px' }}>
                   {floor.departments.length === 0 ? (
                     <div
                       style={{
@@ -643,9 +860,12 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
                     </div>
                   )}
                 </div>
+                )}
               </div>
-            ))
-          )}
+            );
+          })}
+        </>
+      )}
         </div>
       )}
 
@@ -942,7 +1162,17 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           )}
 
           <div className="card" style={{ overflowX: 'auto' }}>
-            {filteredDepartments.length === 0 ? (
+            {visibleDepartments.length === 0 && !user?.isSuperAdmin ? (
+              <div style={{ padding: '40px', textAlign: 'center' }}>
+                <Building2 size={38} color="var(--text-muted)" style={{ margin: '0 auto 12px' }} />
+                <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--dark)' }}>
+                  No departments assigned
+                </h3>
+                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', margin: '4px auto 0' }}>
+                  No departments/screens assigned. Contact your administrator.
+                </p>
+              </div>
+            ) : filteredDepartments.length === 0 ? (
               <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '13px' }}>
                 No departments match the current search or filter.
               </div>
@@ -1215,6 +1445,51 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
         onSaved={() => onRefresh()}
         onNavigateToManageFloors={() => setActiveTab('floors')}
       />
+
+      {soundFloor && (
+        <BulkSoundModal
+          key={`floor-sound-${soundFloor.key}`}
+          isOpen={!!soundFloor}
+          targetType="floor"
+          targetId={soundFloor.key}
+          targetName={soundFloor.name}
+          departmentIds={(soundFloor.departments || []).map((d: Department) => d.id)}
+          affectedScreensCount={soundFloor.totalScreens}
+          onlineCount={soundFloor.onlineScreens}
+          offlineCount={soundFloor.totalScreens - soundFloor.onlineScreens}
+          screens={visibleScreens}
+          onClose={() => setSoundFloor(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
+
+      {announcementFloor && (
+        <AnnouncementModal
+          key={`floor-announce-${announcementFloor.key}`}
+          isOpen={!!announcementFloor}
+          targetType="floor"
+          targetId={announcementFloor.key}
+          targetName={announcementFloor.name}
+          departmentIds={(announcementFloor.departments || []).map((d: Department) => d.id)}
+          screens={visibleScreens}
+          onClose={() => setAnnouncementFloor(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
+
+      {autoSpeakFloor && (
+        <AutoSpeakModal
+          key={`floor-autospeak-${autoSpeakFloor.key}`}
+          isOpen={!!autoSpeakFloor}
+          targetType="floor"
+          targetId={autoSpeakFloor.key}
+          targetName={autoSpeakFloor.name}
+          departmentIds={(autoSpeakFloor.departments || []).map((d: Department) => d.id)}
+          screens={visibleScreens}
+          onClose={() => setAutoSpeakFloor(null)}
+          onSuccess={() => onRefresh()}
+        />
+      )}
     </div>
   );
 };

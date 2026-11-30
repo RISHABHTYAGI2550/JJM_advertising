@@ -2,7 +2,7 @@ import axios from 'axios';
 import type { AuthUser } from '../types';
 
 export const PRODUCTION_BACKEND_URL =
-  (import.meta as any).env?.VITE_API_URL || 'https://jjm-advertising.onrender.com';
+  (import.meta as any).env?.VITE_API_URL || 'https://tvads.jjmhospitalkashipur.com';
 
 export const getActiveBackendUrl = (): string => {
   return PRODUCTION_BACKEND_URL;
@@ -50,7 +50,9 @@ export const clearAdminToken = () => {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('jjm_')) keysToRemove.push(k);
+      if (k && k.startsWith('jjm_') && !k.startsWith('jjm_floor_collapsed_')) {
+        keysToRemove.push(k);
+      }
     }
     for (const k of keysToRemove) {
       localStorage.removeItem(k);

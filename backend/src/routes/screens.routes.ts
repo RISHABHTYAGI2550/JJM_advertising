@@ -9,6 +9,8 @@ import { resolverService } from '../services/resolverService';
 import { commandService } from '../services/commandService';
 import { healthMonitor } from '../services/healthMonitor';
 import { settingsRepo } from '../db/repositories/settingsRepository';
+import { floorRepo } from '../db/repositories/floorRepository';
+import { cleanSpeechText, generateNoticeSpeechTexts } from '../services/noticeSpeech';
 import { authorize } from '../services/authService';
 import {
   canAccessScreenSocketTelemetry,
@@ -42,6 +44,8 @@ const ALLOWED_SCREEN_PATCH_FIELDS = new Set([
   'status',
   'isPaused',
   'powerState',
+  'desiredVolume',
+  'desiredMuted',
 ]);
 
 function checkScreenScopeById(p: AuthPrincipal, screenId: string): boolean {
@@ -123,6 +127,43 @@ function checkCommandPermission(
     case 'TRIGGER_EMERGENCY':
     case 'EMERGENCY_OVERRIDE':
       return { known: true, allowed: Boolean(p.isSuperAdmin || (inScreens && sAct.perScreenEmergency)) };
+    case 'SET_VOLUME':
+    case 'SET_SOUND':
+      return {
+        known: true,
+        allowed: Boolean(
+          p.isSuperAdmin ||
+            (inScreens && sAct.controlSound) ||
+            sAct.controlSoundAllTvs
+        ),
+      };
+    case 'SPEAK_TEXT':
+      return {
+        known: true,
+        allowed: Boolean(
+          p.isSuperAdmin ||
+            (inScreens && (sAct.speakTemplate || sAct.makeAnnouncement)) ||
+            sAct.announceAllTvs
+        ),
+      };
+    case 'STOP_SPEECH':
+      return {
+        known: true,
+        allowed: Boolean(
+          p.isSuperAdmin ||
+            (inScreens && (sAct.speakTemplate || sAct.makeAnnouncement)) ||
+            sAct.announceAllTvs
+        ),
+      };
+    case 'SET_AUTO_SPEAK':
+      return {
+        known: true,
+        allowed: Boolean(
+          p.isSuperAdmin ||
+            (inScreens && sAct.manageAutoSpeak) ||
+            sAct.announceAllTvs
+        ),
+      };
     default:
       return { known: false, allowed: false };
   }
@@ -490,6 +531,622 @@ router.delete(
     );
 
     return res.json({ success: true, message: 'Screen deleted successfully' });
+  }
+);
+
+// ==========================================
+// TV SOUND CONTROL ENDPOINTS (SINGLE & BULK ALL)
+// ==========================================
+
+// POST Bulk Sound Control for ALL Hospital TVs (Hospital-wide permission)
+router.post(
+  '/bulk/sound',
+  authorize(
+    (p) => Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.controlSoundAllTvs)),
+    'You do not have permission to control sound on all hospital TVs.'
+  ),
+  async (req: Request, res: Response) => {
+    const { volume, muted } = req.body || {};
+    if (
+      (volume !== undefined && volume !== null && (typeof volume !== 'number' || volume < 0 || volume > 100)) ||
+      (muted !== undefined && typeof muted !== 'boolean')
+    ) {
+      return res.status(400).json({ success: false, message: 'Invalid sound parameters. Volume must be 0-100 or null, muted must be boolean.' });
+    }
+
+    const allScreens = screenRepo.getAll();
+    const results: Array<{ screenId: string; screenName: string; status: 'applied' | 'pending-offline' | 'failed'; message?: string }> = [];
+    let appliedCount = 0;
+    let pendingOfflineCount = 0;
+    let failedCount = 0;
+
+    for (const screen of allScreens) {
+      try {
+        const isOnline = screen.connectionStatus === 'online';
+        const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+        screenRepo.update(screen.id, {
+          desiredVolume: volume !== undefined ? (volume === null ? null : Math.round(volume)) : screen.desiredVolume,
+          desiredMuted: muted !== undefined ? Boolean(muted) : screen.desiredMuted,
+          soundErrorMessage: null,
+        });
+
+        if (isOnline) {
+          await commandService.dispatchCommand(screen.id, 'SET_VOLUME', {
+            volume: volume !== undefined ? volume : screen.desiredVolume,
+            muted: muted !== undefined ? muted : screen.desiredMuted,
+          });
+          appliedCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'applied' });
+        } else {
+          pendingOfflineCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'pending-offline', message: 'TV is offline; sound will apply on reconnection.' });
+        }
+
+        if (io) {
+          const config = resolverService.resolveScreenConfig(screen.id);
+          io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
+        }
+      } catch (err: any) {
+        failedCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'failed', message: err.message || 'Failed to dispatch sound command' });
+      }
+    }
+
+    emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
+    auditRepo.log('SET_ALL_TV_SOUND', 'Hospital', 'ALL', `Set remote sound across ${allScreens.length} permitted TVs: volume=${volume ?? 'unchanged'}, muted=${muted ?? 'unchanged'}`);
+
+    return res.json({
+      success: true,
+      summary: {
+        total: allScreens.length,
+        applied: appliedCount,
+        pendingOffline: pendingOfflineCount,
+        failed: failedCount,
+      },
+      results,
+    });
+  }
+);
+
+// Helper to resolve target screens based on targetType and user scope
+function resolveTargetScreens(
+  actor: AuthPrincipal,
+  targetType: string,
+  targetIds: string[] | string | undefined
+): { allowedScreens: Array<any>; deniedCount: number } {
+  const allScreens = screenRepo.getAll();
+  const rawTargetIds = Array.isArray(targetIds)
+    ? targetIds
+    : targetIds
+    ? [targetIds]
+    : [];
+
+  const normalizedType = String(targetType || 'screens').toLowerCase();
+  let candidateScreens: Array<any> = [];
+
+  if (normalizedType === 'all') {
+    candidateScreens = allScreens;
+  } else if (normalizedType === 'department' || normalizedType === 'departments') {
+    candidateScreens = allScreens.filter((s) => rawTargetIds.includes(s.departmentId));
+  } else if (normalizedType === 'floor' || normalizedType === 'floors') {
+    const depts = departmentRepo.getAll();
+    const wantsUnassigned = rawTargetIds.some((id) => String(id).toUpperCase() === 'UNASSIGNED');
+    const floorDeptIds = new Set(
+      depts
+        .filter(
+          (d) =>
+            (wantsUnassigned && (!d.floorId || String(d.floorId).toUpperCase() === 'UNASSIGNED')) ||
+            (d.floorId && rawTargetIds.includes(d.floorId)) ||
+            rawTargetIds.includes(d.floor)
+        )
+        .map((d) => d.id)
+    );
+    candidateScreens = allScreens.filter((s) => floorDeptIds.has(s.departmentId));
+  } else {
+    // 'single', 'screen', or 'screens'
+    candidateScreens = allScreens.filter((s) => rawTargetIds.includes(s.id));
+  }
+
+  const allowedScreens: Array<any> = [];
+  let deniedCount = 0;
+
+  for (const s of candidateScreens) {
+    if (actor.isSuperAdmin || hasScreenAccess(actor, s, s.id)) {
+      allowedScreens.push(s);
+    } else {
+      deniedCount++;
+    }
+  }
+
+  return { allowedScreens, deniedCount };
+}
+
+// ==========================================
+// TV VOICE & ANNOUNCEMENT ENDPOINTS (BULK & LIVE)
+// ==========================================
+
+// POST Custom Voice Announcement (live delivery)
+router.post(
+  '/announcements',
+  authorize(
+    (p, req) => {
+      const isAll = req.body?.targetType === 'all';
+      if (isAll) {
+        return Boolean(
+          p.isSuperAdmin ||
+            (p.permissions.tabs.screens &&
+              p.permissions.actions.screens.announceAllTvs &&
+              p.permissions.actions.screens.makeAnnouncement)
+        );
+      }
+      return Boolean(
+        p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.makeAnnouncement)
+      );
+    },
+    'You do not have permission to make custom voice announcements.'
+  ),
+  async (req: Request, res: Response) => {
+    const actor = req.authUser!;
+    const { targetType, targetIds, targetId, textHindi, textEnglish, text, language, repeatCount } = req.body || {};
+
+    const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'hi';
+    const rep = Math.min(5, Math.max(1, Number(repeatCount) || 1));
+
+    const cleanedHi = cleanSpeechText(textHindi || (lang === 'hi' ? text : ''), 500);
+    const cleanedEn = cleanSpeechText(textEnglish || (lang === 'en' ? text : ''), 500);
+
+    if (lang === 'hi' && !cleanedHi) {
+      return res.status(400).json({ success: false, message: 'Hindi announcement text is required.' });
+    }
+    if (lang === 'en' && !cleanedEn) {
+      return res.status(400).json({ success: false, message: 'English announcement text is required.' });
+    }
+    if (lang === 'both' && !cleanedHi && !cleanedEn) {
+      return res.status(400).json({ success: false, message: 'At least one announcement text (Hindi or English) is required.' });
+    }
+
+    const { allowedScreens } = resolveTargetScreens(actor, targetType || 'screens', targetIds !== undefined ? targetIds : targetId);
+    if (allowedScreens.length === 0) {
+      return res.status(400).json({ success: false, message: 'No accessible screens match the requested announcement targets.' });
+    }
+
+    let mutedCount = 0;
+    let appliedCount = 0;
+    let pendingOfflineCount = 0;
+    let failedCount = 0;
+    const results: Array<{
+      screenId: string;
+      screenName: string;
+      status: 'applied' | 'pending-offline' | 'failed';
+      message?: string;
+      voiceWarning?: string;
+    }> = [];
+
+    const expiresAt = Date.now() + 60000; // 60s live expiration
+
+    for (const screen of allowedScreens) {
+      const isMuted = Boolean(screen.desiredMuted || screen.actualMuted);
+      if (isMuted) mutedCount++;
+
+      let voiceWarning: string | undefined;
+      if ((lang === 'hi' || lang === 'both') && screen.ttsHindiAvailable === false) {
+        voiceWarning = 'Hindi voice not installed on TV';
+      } else if ((lang === 'en' || lang === 'both') && screen.ttsEnglishAvailable === false) {
+        voiceWarning = 'English voice not installed on TV';
+      }
+
+      const isOnline = screen.connectionStatus === 'online';
+      if (!isOnline) {
+        pendingOfflineCount++;
+        results.push({
+          screenId: screen.id,
+          screenName: screen.name,
+          status: 'pending-offline',
+          message: 'TV is offline (announcement expires in 60s).',
+          voiceWarning,
+        });
+        continue;
+      }
+
+      try {
+        await commandService.dispatchCommand(screen.id, 'SPEAK_TEXT', {
+          textHindi: cleanedHi || cleanedEn,
+          textEnglish: cleanedEn || cleanedHi,
+          language: lang,
+          repeatCount: rep,
+          isTemplate: false,
+          expiresAt,
+          priority: 'live',
+        });
+        appliedCount++;
+        results.push({
+          screenId: screen.id,
+          screenName: screen.name,
+          status: 'applied',
+          voiceWarning,
+        });
+      } catch (err: any) {
+        failedCount++;
+        results.push({
+          screenId: screen.id,
+          screenName: screen.name,
+          status: 'failed',
+          message: err.message || 'Dispatch failed',
+          voiceWarning,
+        });
+      }
+    }
+
+    const previewSnippet = (cleanedHi || cleanedEn).substring(0, 80);
+    auditRepo.log(
+      'CUSTOM_ANNOUNCEMENT',
+      'Screen',
+      targetType || 'screens',
+      `Announcement broadcast to ${allowedScreens.length} TVs: "${previewSnippet}" [lang=${lang}, repeat=${rep}]`
+    );
+
+    return res.json({
+      success: true,
+      summary: {
+        total: allowedScreens.length,
+        applied: appliedCount,
+        pendingOffline: pendingOfflineCount,
+        failed: failedCount,
+        mutedCount,
+      },
+      warning:
+        mutedCount > 0
+          ? `${mutedCount} target TV(s) are currently muted. Speech will not be audible on them until unmuted.`
+          : undefined,
+      results,
+    });
+  }
+);
+
+// POST Bulk Auto-Speak Settings
+router.post(
+  '/bulk/auto-speak',
+  authorize(
+    (p, req) => {
+      const isAll = req.body?.targetType === 'all';
+      if (isAll) {
+        return Boolean(
+          p.isSuperAdmin ||
+            (p.permissions.tabs.screens &&
+              p.permissions.actions.screens.announceAllTvs &&
+              p.permissions.actions.screens.manageAutoSpeak)
+        );
+      }
+      return Boolean(
+        p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.manageAutoSpeak)
+      );
+    },
+    'You do not have permission to manage auto-speak settings.'
+  ),
+  async (req: Request, res: Response) => {
+    const actor = req.authUser!;
+    const { targetType, targetIds, targetId, enabled, intervalMinutes, language } = req.body || {};
+
+    const autoEnabled = enabled !== false;
+    const interval = Math.max(1, Number(intervalMinutes) || 5);
+    const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'both';
+
+    const { allowedScreens } = resolveTargetScreens(actor, targetType || 'screens', targetIds !== undefined ? targetIds : targetId);
+    if (allowedScreens.length === 0) {
+      return res.status(400).json({ success: false, message: 'No accessible screens match target.' });
+    }
+
+    let appliedCount = 0;
+    let pendingOfflineCount = 0;
+    let failedCount = 0;
+    const results: Array<{ screenId: string; screenName: string; status: 'applied' | 'pending-offline' | 'failed'; message?: string }> = [];
+
+    for (const screen of allowedScreens) {
+      try {
+        const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+        screenRepo.update(screen.id, {
+          autoSpeakEnabled: autoEnabled,
+          autoSpeakIntervalMinutes: interval,
+          autoSpeakLanguage: lang,
+        });
+
+        const isOnline = screen.connectionStatus === 'online';
+        if (isOnline) {
+          await commandService.dispatchCommand(screen.id, 'SET_AUTO_SPEAK', {
+            enabled: autoEnabled,
+            intervalMinutes: interval,
+            language: lang,
+          });
+          appliedCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'applied' });
+        } else {
+          pendingOfflineCount++;
+          results.push({ screenId: screen.id, screenName: screen.name, status: 'pending-offline', message: 'TV offline; settings saved in DB and will apply on connect.' });
+        }
+
+        if (io) {
+          const config = resolverService.resolveScreenConfig(screen.id);
+          io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
+        }
+      } catch (err: any) {
+        failedCount++;
+        results.push({ screenId: screen.id, screenName: screen.name, status: 'failed', message: err.message });
+      }
+    }
+
+    emitAdminEvent('screens:changed');
+    auditRepo.log(
+      'UPDATE_AUTO_SPEAK',
+      'Screen',
+      targetType || 'screens',
+      `Auto-speak settings applied to ${allowedScreens.length} TVs: enabled=${autoEnabled}, interval=${interval}m, lang=${lang}`
+    );
+
+    return res.json({
+      success: true,
+      summary: {
+        total: allowedScreens.length,
+        applied: appliedCount,
+        pendingOffline: pendingOfflineCount,
+        failed: failedCount,
+      },
+      results,
+    });
+  }
+);
+
+// POST Bulk Stop Speech
+router.post(
+  '/bulk/stop-speech',
+  authorize(
+    (p) =>
+      Boolean(
+        p.isSuperAdmin ||
+          (p.permissions.tabs.screens &&
+            (p.permissions.actions.screens.speakTemplate || p.permissions.actions.screens.makeAnnouncement))
+      ),
+    'You do not have permission to stop speech on TVs.'
+  ),
+  async (req: Request, res: Response) => {
+    const actor = req.authUser!;
+    const { targetType, targetIds, targetId } = req.body || {};
+    const { allowedScreens } = resolveTargetScreens(actor, targetType || 'screens', targetIds !== undefined ? targetIds : targetId);
+
+    let stoppedCount = 0;
+    for (const screen of allowedScreens) {
+      if (screen.connectionStatus === 'online') {
+        try {
+          await commandService.dispatchCommand(screen.id, 'STOP_SPEECH', { force: true });
+          stoppedCount++;
+        } catch (_) {}
+      }
+    }
+
+    auditRepo.log('STOP_SPEECH', 'Screen', targetType || 'screens', `Stop speech command sent to ${stoppedCount} TVs`);
+    return res.json({ success: true, stoppedCount });
+  }
+);
+
+// POST Single TV Remote Sound Control
+router.post(
+  '/:id/sound',
+  authorize(
+    (p, req) =>
+      checkScreenScopeById(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.controlSound)),
+    'You do not have permission to control sound on this TV.'
+  ),
+  async (req: Request, res: Response) => {
+    const screen = screenRepo.getById(req.params.id);
+    if (!screen) {
+      return res.status(404).json({ success: false, message: 'Screen not found' });
+    }
+
+    const { volume, muted } = req.body || {};
+    if (
+      (volume !== undefined && volume !== null && (typeof volume !== 'number' || volume < 0 || volume > 100)) ||
+      (muted !== undefined && typeof muted !== 'boolean')
+    ) {
+      return res.status(400).json({ success: false, message: 'Invalid sound parameters. Volume must be 0-100 or null, muted must be boolean.' });
+    }
+
+    const nextVolume = volume !== undefined ? (volume === null ? null : Math.round(volume)) : screen.desiredVolume;
+    const nextMuted = muted !== undefined ? Boolean(muted) : screen.desiredMuted;
+
+    const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+    const updated = screenRepo.update(screen.id, {
+      desiredVolume: nextVolume,
+      desiredMuted: nextMuted,
+      soundErrorMessage: null,
+    });
+
+    const isOnline = screen.connectionStatus === 'online';
+    let command: any = null;
+    let status: 'applied' | 'pending-offline' = 'pending-offline';
+
+    if (isOnline) {
+      try {
+        command = await commandService.dispatchCommand(screen.id, 'SET_VOLUME', {
+          volume: nextVolume,
+          muted: nextMuted,
+        });
+        status = 'applied';
+      } catch (err: any) {
+        screenRepo.update(screen.id, { soundErrorMessage: err.message });
+      }
+    }
+
+    if (io) {
+      const config = resolverService.resolveScreenConfig(screen.id);
+      io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
+    }
+
+    emitAdminEvent('screens:changed', undefined, (p) =>
+      canAccessScreenSocketTelemetry(p, updated || screen, screen.id)
+    );
+
+    auditRepo.log('SET_SCREEN_SOUND', 'Screen', screen.id, `Set screen sound: volume=${nextVolume ?? 'default'}, muted=${nextMuted}`);
+
+    return res.json({
+      success: true,
+      screen: updated,
+      status,
+      command,
+    });
+  }
+);
+
+// POST Single Screen Live Speech (Speak notice template or custom text)
+router.post(
+  '/:id/speak',
+  authorize(
+    (p, req) =>
+      checkScreenScopeById(p, req.params.id) &&
+      Boolean(
+        p.isSuperAdmin ||
+          (p.permissions.tabs.screens &&
+            (p.permissions.actions.screens.speakTemplate || p.permissions.actions.screens.makeAnnouncement))
+      ),
+    'You do not have permission to speak on this TV.'
+  ),
+  async (req: Request, res: Response) => {
+    const screen = screenRepo.getById(req.params.id);
+    if (!screen) {
+      return res.status(404).json({ success: false, message: 'Screen not found' });
+    }
+
+    const { language, textHindi, textEnglish, text, repeatCount, isTemplate } = req.body || {};
+    const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'both';
+    const rep = Math.min(5, Math.max(1, Number(repeatCount) || 1));
+
+    let finalHi = cleanSpeechText(textHindi || (lang === 'hi' ? text : ''), 500);
+    let finalEn = cleanSpeechText(textEnglish || (lang === 'en' ? text : ''), 500);
+
+    if (isTemplate || (!finalHi && !finalEn)) {
+      const config = resolverService.resolveScreenConfig(screen.id);
+      const doc = config.settings.doctor;
+      finalHi = doc.speechTextHindi || '';
+      finalEn = doc.speechTextEnglish || '';
+    }
+
+    if (!finalHi && !finalEn) {
+      return res.status(400).json({ success: false, message: 'No speech text available for this screen.' });
+    }
+
+    const isOnline = screen.connectionStatus === 'online';
+    const isMuted = Boolean(screen.desiredMuted || screen.actualMuted);
+    let command: any = null;
+    let voiceWarning: string | undefined;
+
+    if ((lang === 'hi' || lang === 'both') && screen.ttsHindiAvailable === false) {
+      voiceWarning = 'Hindi voice not installed on TV';
+    } else if ((lang === 'en' || lang === 'both') && screen.ttsEnglishAvailable === false) {
+      voiceWarning = 'English voice not installed on TV';
+    }
+
+    if (isOnline) {
+      command = await commandService.dispatchCommand(screen.id, 'SPEAK_TEXT', {
+        textHindi: finalHi || finalEn,
+        textEnglish: finalEn || finalHi,
+        language: lang,
+        repeatCount: rep,
+        isTemplate: Boolean(isTemplate),
+        expiresAt: Date.now() + 60000,
+        priority: 'live',
+      });
+    }
+
+    auditRepo.log('SPEAK_TV', 'Screen', screen.id, `Spoke text on TV ${screen.name} [lang=${lang}, repeat=${rep}]`);
+
+    return res.json({
+      success: true,
+      status: isOnline ? 'applied' : 'pending-offline',
+      isMuted,
+      warning: isMuted ? 'TV is currently muted. Speech will not be audible until unmuted.' : undefined,
+      voiceWarning,
+      command,
+    });
+  }
+);
+
+// POST Single Screen Stop Speech
+router.post(
+  '/:id/stop-speech',
+  authorize(
+    (p, req) =>
+      checkScreenScopeById(p, req.params.id) &&
+      Boolean(
+        p.isSuperAdmin ||
+          (p.permissions.tabs.screens &&
+            (p.permissions.actions.screens.speakTemplate || p.permissions.actions.screens.makeAnnouncement))
+      ),
+    'You do not have permission to stop speech on this TV.'
+  ),
+  async (req: Request, res: Response) => {
+    const screen = screenRepo.getById(req.params.id);
+    if (!screen) {
+      return res.status(404).json({ success: false, message: 'Screen not found' });
+    }
+
+    let command: any = null;
+    if (screen.connectionStatus === 'online') {
+      command = await commandService.dispatchCommand(screen.id, 'STOP_SPEECH', { force: true });
+    }
+
+    auditRepo.log('STOP_TV_SPEECH', 'Screen', screen.id, `Stopped speech on TV ${screen.name}`);
+    return res.json({ success: true, command });
+  }
+);
+
+// POST Single Screen Auto-Speak Settings
+router.post(
+  '/:id/auto-speak',
+  authorize(
+    (p, req) =>
+      checkScreenScopeById(p, req.params.id) &&
+      Boolean(p.isSuperAdmin || (p.permissions.tabs.screens && p.permissions.actions.screens.manageAutoSpeak)),
+    'You do not have permission to configure auto-speak on this TV.'
+  ),
+  async (req: Request, res: Response) => {
+    const screen = screenRepo.getById(req.params.id);
+    if (!screen) {
+      return res.status(404).json({ success: false, message: 'Screen not found' });
+    }
+
+    const { enabled, intervalMinutes, language } = req.body || {};
+    const autoEnabled = enabled !== false;
+    const interval = Math.max(1, Number(intervalMinutes) || 5);
+    const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'both';
+
+    const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
+    const updated = screenRepo.update(screen.id, {
+      autoSpeakEnabled: autoEnabled,
+      autoSpeakIntervalMinutes: interval,
+      autoSpeakLanguage: lang,
+    });
+
+    let command: any = null;
+    if (screen.connectionStatus === 'online') {
+      command = await commandService.dispatchCommand(screen.id, 'SET_AUTO_SPEAK', {
+        enabled: autoEnabled,
+        intervalMinutes: interval,
+        language: lang,
+      });
+    }
+
+    if (io) {
+      const config = resolverService.resolveScreenConfig(screen.id);
+      io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
+    }
+
+    emitAdminEvent('screens:changed', undefined, (p) => canAccessScreenSocketTelemetry(p, updated || screen, screen.id));
+    auditRepo.log('SET_AUTO_SPEAK', 'Screen', screen.id, `Set auto-speak: enabled=${autoEnabled}, interval=${interval}m, lang=${lang}`);
+
+    return res.json({
+      success: true,
+      screen: updated,
+      command,
+    });
   }
 );
 

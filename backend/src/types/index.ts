@@ -21,7 +21,11 @@ export type CommandType =
   | 'TAKE_SNAPSHOT'
   | 'PLAY_CAMPAIGN'
   | 'STOP_CAMPAIGN'
-  | 'EMERGENCY_OVERRIDE';
+  | 'EMERGENCY_OVERRIDE'
+  | 'SET_VOLUME'
+  | 'SPEAK_TEXT'
+  | 'STOP_SPEECH'
+  | 'SET_AUTO_SPEAK';
 
 export type CommandStatus =
   | 'CREATED'
@@ -64,6 +68,10 @@ export interface DoctorDisplaySettings extends DoctorScheduleEvaluation {
   leaveMessage: string;
   leaveShowTiming: boolean;
   leaveTimingText: string;
+  speechTextHindi?: string;
+  speechTextEnglish?: string;
+  autoSpeechTextHindi?: string;
+  autoSpeechTextEnglish?: string;
 }
 
 export interface Floor {
@@ -178,6 +186,7 @@ export interface UserPermissions {
       targetScopeControls: boolean;
       durationAndLanguageControls: boolean;
       audioControls: boolean;
+      speakStopVoice: boolean;
       viewHistory: boolean;
     };
     screens: {
@@ -203,6 +212,12 @@ export interface UserPermissions {
       cmdMinimizeApp: boolean;
       cmdBringToFront: boolean;
       perScreenEmergency: boolean;
+      controlSound: boolean;
+      controlSoundAllTvs: boolean;
+      speakTemplate: boolean;
+      manageAutoSpeak: boolean;
+      makeAnnouncement: boolean;
+      announceAllTvs: boolean;
       viewCommandHistory: boolean;
       openPublicDisplayLink: boolean;
       openHmsLink: boolean;
@@ -327,6 +342,8 @@ export interface Department {
   leaveMessage: string;
   leaveShowTiming: boolean;
   leaveTimingText: string;
+  customSpeechTextHindi?: string | null;
+  customSpeechTextEnglish?: string | null;
   status: 'active' | 'inactive';
   createdAt: string;
 }
@@ -371,6 +388,17 @@ export interface Screen {
   rotation?: number;
   latestSnapshot?: string;
   latestSnapshotTime?: string;
+  desiredVolume?: number | null;
+  desiredMuted?: boolean;
+  actualVolume?: number | null;
+  actualMuted?: boolean | null;
+  isVolumeFixed?: boolean;
+  soundErrorMessage?: string | null;
+  autoSpeakEnabled?: boolean;
+  autoSpeakIntervalMinutes?: number;
+  autoSpeakLanguage?: 'hi' | 'en' | 'both';
+  ttsHindiAvailable?: boolean;
+  ttsEnglishAvailable?: boolean;
   deviceMetadata?: {
     platform?: string;
     model?: string;
@@ -485,6 +513,14 @@ export interface EmergencyAnnouncement {
   highlightScreen: boolean;
   playBeep?: boolean;
   useTts?: boolean;
+  language?: 'hi' | 'en' | 'both';
+  textHindi?: string;
+  textEnglish?: string;
+  repeatEnabled?: boolean;
+  repeatIntervalSeconds?: number;
+  emergencyVolume?: number;
+  version?: number;
+  voiceStopped?: boolean;
   active: boolean;
   isActive?: boolean;
   status?: string;
@@ -554,6 +590,27 @@ export interface ResolvedDisplayConfig {
     nightlyRestartTime: string;
     kioskLock: boolean;
     emergencySoundEnabled: boolean;
+    sound?: {
+      volume: number | null;
+      muted: boolean;
+    };
+    autoSpeak?: {
+      enabled: boolean;
+      intervalMinutes: number;
+      language: 'hi' | 'en' | 'both';
+    };
+    notice?: {
+      status: DoctorScheduleStatus;
+      title: string;
+      message: string;
+      timing: string;
+      next: string;
+      showTiming: boolean;
+      speechTextHindi?: string;
+      speechTextEnglish?: string;
+      autoSpeechTextHindi?: string;
+      autoSpeechTextEnglish?: string;
+    };
   };
 }
 

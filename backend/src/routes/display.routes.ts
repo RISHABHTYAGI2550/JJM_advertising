@@ -88,6 +88,11 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
     queueLastUpdateAt,
     hasMediaError,
     deviceMetadata,
+    actualVolume,
+    actualMuted,
+    isVolumeFixed,
+    ttsHindiAvailable,
+    ttsEnglishAvailable,
   } = req.body;
 
   const screen = screenRepo.getById(screenId);
@@ -118,6 +123,11 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
     playerVersion: playerVersion || '1.0.0',
     healthStatus,
     deviceMetadata: mergedMetadata,
+    actualVolume: actualVolume !== undefined && actualVolume !== null ? Number(actualVolume) : undefined,
+    actualMuted: actualMuted !== undefined && actualMuted !== null ? Boolean(actualMuted) : undefined,
+    isVolumeFixed: isVolumeFixed !== undefined ? Boolean(isVolumeFixed) : undefined,
+    ttsHindiAvailable: ttsHindiAvailable !== undefined ? Boolean(ttsHindiAvailable) : undefined,
+    ttsEnglishAvailable: ttsEnglishAvailable !== undefined ? Boolean(ttsEnglishAvailable) : undefined,
   });
 
   emitAdminEvent(
@@ -130,6 +140,11 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
       targetConfigVersion: updatedScreen?.targetConfigVersion,
       currentContent,
       doctorStatus,
+      actualVolume: updatedScreen?.actualVolume,
+      actualMuted: updatedScreen?.actualMuted,
+      isVolumeFixed: updatedScreen?.isVolumeFixed,
+      ttsHindiAvailable: updatedScreen?.ttsHindiAvailable,
+      ttsEnglishAvailable: updatedScreen?.ttsEnglishAvailable,
     },
     (p) => canAccessScreenSocketTelemetry(p, screen.id, screen.departmentId)
   );

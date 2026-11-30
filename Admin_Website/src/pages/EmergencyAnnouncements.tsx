@@ -9,7 +9,10 @@ import {
   Tv,
   CheckCircle2,
   Volume2,
+  VolumeX,
   Languages,
+  Play,
+  Sliders,
 } from 'lucide-react';
 import { AuthUser, EmergencyAnnouncement, Screen, Department } from '../types';
 import { api } from '../services/api';
@@ -23,6 +26,7 @@ interface EmergencyAnnouncementsProps {
 
 export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   screens,
+  currentUser,
   onRefresh,
 }) => {
   const { can, canAny, filterAllowedScreens, filterAllowedDepartments } = usePermissions();
@@ -32,6 +36,7 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   const canTargetScope = can('emergency.targetScopeControls');
   const canDurationLang = can('emergency.durationControls');
   const canAudio = can('emergency.audioControls');
+  const canVoiceControl = can('emergency.voice.control');
   const canSeeScreenBadge = canAny([
     'screens.view',
     'liveFeeds.view',
@@ -83,6 +88,13 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   }, [targetType, canBroadcastAll, canBroadcastScoped]);
   const [playBeep, setPlayBeep] = useState<boolean>(true);
   const [useTts, setUseTts] = useState<boolean>(true);
+  const [textHindi, setTextHindi] = useState<string>('');
+  const [textEnglish, setTextEnglish] = useState<string>('');
+  const [repeatEnabled, setRepeatEnabled] = useState<boolean>(true);
+  const [repeatIntervalSeconds, setRepeatIntervalSeconds] = useState<number>(60);
+  const [emergencyVolume, setEmergencyVolume] = useState<number>(100);
+  const [globalSoundEnabled, setGlobalSoundEnabled] = useState<boolean | null>(null);
+  const [activeVoiceLoading, setActiveVoiceLoading] = useState<boolean>(false);
 
   const [heading, setHeading] = useState('CODE RED: MEDICAL EMERGENCY / आपातकालीन सूचना');
   const [message, setMessage] = useState(
@@ -94,10 +106,41 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const canControlVoiceOnActive = useMemo(() => {
+    if (!activeAnnouncement || !canVoiceControl) return false;
+    if (currentUser?.isSuperAdmin) return true;
+    if (isActiveGlobal) {
+      return canBroadcastAll || can('emergency.dismissAll');
+    }
+    const targets = activeAnnouncement.targetIds || [];
+    if (activeAnnouncement.targetType === 'DEPARTMENT') {
+      const allowedDeptIds = new Set(visibleDepartments.map((d) => d.id));
+      const touchesOutside = targets.some((did) => !allowedDeptIds.has(did));
+      if (touchesOutside) return canBroadcastAll || can('emergency.dismissAll');
+      return true;
+    }
+    if (activeAnnouncement.targetType === 'SCREEN') {
+      const allowedScreenIds = new Set(visibleScreens.map((s) => s.id));
+      const touchesOutside = targets.some((sid) => !allowedScreenIds.has(sid));
+      if (touchesOutside) return canBroadcastAll || can('emergency.dismissAll');
+      return true;
+    }
+    return true;
+  }, [
+    activeAnnouncement,
+    canVoiceControl,
+    currentUser,
+    isActiveGlobal,
+    canBroadcastAll,
+    can,
+    visibleDepartments,
+    visibleScreens,
+  ]);
+
   const fetchActive = async () => {
     try {
       const res = await api.get('/emergency');
-      if (res.data.success && res.data.announcement?.isActive) {
+      if (res.data.success && (res.data.announcement?.isActive || res.data.announcement?.active)) {
         setActiveAnnouncement(res.data.announcement);
       } else {
         setActiveAnnouncement(null);
@@ -115,12 +158,83 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
     } catch (_) {}
   };
 
+  const fetchSettings = async () => {
+    try {
+      const res = await api.get('/settings');
+      if (res.data?.success && res.data?.settings) {
+        setGlobalSoundEnabled(res.data.settings.emergencySoundEnabled !== false);
+      }
+    } catch (_) {}
+  };
+
   useEffect(() => {
     fetchActive();
+    fetchSettings();
     if (canLoadDepts) {
       fetchDepartments();
     }
+    const pollInterval = setInterval(fetchActive, 3000);
+    return () => clearInterval(pollInterval);
   }, [canLoadDepts]);
+
+  const handleSpeakNow = async () => {
+    setActiveVoiceLoading(true);
+    setFeedback(null);
+    try {
+      const res = await api.post('/emergency/speak-now');
+      if (res.data.success) {
+        setActiveAnnouncement(res.data.announcement);
+        setFeedback('Voice broadcast "Speak Now" triggered on active displays.');
+      }
+    } catch (err: any) {
+      setFeedback(`Speak Now error: ${err.response?.data?.message || err.message}`);
+    } finally {
+      setActiveVoiceLoading(false);
+    }
+  };
+
+  const handleToggleVoiceStop = async () => {
+    setActiveVoiceLoading(true);
+    setFeedback(null);
+    const isStopping = !activeAnnouncement?.voiceStopped;
+    try {
+      const endpoint = isStopping ? '/emergency/stop-voice' : '/emergency/resume-voice';
+      const res = await api.post(endpoint);
+      if (res.data.success) {
+        setActiveAnnouncement(res.data.announcement);
+        setFeedback(
+          isStopping
+            ? 'Voice playback stopped. Visual emergency alert remains on displays.'
+            : 'Voice playback resumed.'
+        );
+      }
+    } catch (err: any) {
+      setFeedback(`Voice toggle error: ${err.response?.data?.message || err.message}`);
+    } finally {
+      setActiveVoiceLoading(false);
+    }
+  };
+
+  const handleUpdateRepeatInterval = async (intervalSec: number, enabled = true) => {
+    setActiveVoiceLoading(true);
+    setFeedback(null);
+    try {
+      const res = await api.post('/emergency/repeat-interval', {
+        repeatIntervalSeconds: Math.max(15, intervalSec),
+        repeatEnabled: enabled,
+      });
+      if (res.data.success) {
+        setActiveAnnouncement(res.data.announcement);
+        setFeedback(
+          `Repeat interval updated to ${res.data.announcement.repeatIntervalSeconds}s (enabled: ${res.data.announcement.repeatEnabled}).`
+        );
+      }
+    } catch (err: any) {
+      setFeedback(`Repeat update error: ${err.response?.data?.message || err.message}`);
+    } finally {
+      setActiveVoiceLoading(false);
+    }
+  };
 
   // Countdown timer for active announcement
   useEffect(() => {
@@ -159,6 +273,12 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
         highlightScreen: true,
         playBeep,
         useTts,
+        language,
+        textHindi: textHindi.trim() || undefined,
+        textEnglish: textEnglish.trim() || undefined,
+        repeatEnabled,
+        repeatIntervalSeconds,
+        emergencyVolume,
         durationSeconds: duration > 0 ? duration : null,
         targetType,
         targetIds: targetType === 'ALL' ? ['all'] : selectedTargetIds,
@@ -269,6 +389,223 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
         </div>
       </div>
 
+      {/* Active Emergency Alert Banner & Remote Control Bar */}
+      {activeAnnouncement && (
+        <div
+          style={{
+            backgroundColor: '#FFF1F2',
+            border: '2px solid #FDA4AF',
+            borderRadius: 'var(--radius-lg)',
+            padding: '18px 22px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+            boxShadow: '0 4px 12px rgba(225, 29, 72, 0.08)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+              <span
+                style={{
+                  width: '12px',
+                  height: '12px',
+                  borderRadius: '50%',
+                  backgroundColor: '#E11D48',
+                  boxShadow: '0 0 0 4px rgba(225, 29, 72, 0.2)',
+                  display: 'inline-block',
+                  marginTop: '5px',
+                  flexShrink: 0,
+                }}
+              />
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '16px', fontWeight: 700, color: '#9F1239' }}>
+                    Active Alert: {activeAnnouncement.title}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      backgroundColor: '#FFE4E6',
+                      color: '#BE123C',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    {activeAnnouncement.severity || 'Critical'}
+                  </span>
+                  {remainingSeconds !== null && (
+                    <span style={{ fontSize: '12px', fontWeight: 600, color: '#BE123C' }}>
+                      ⏱️ Auto-clears in {remainingSeconds}s
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: '13px', color: '#4C0519', marginTop: '4px', maxWidth: '800px', lineHeight: 1.4 }}>
+                  {activeAnnouncement.message}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {canControlVoiceOnActive && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSpeakNow}
+                    disabled={activeVoiceLoading}
+                    className="btn btn-sm btn-outline"
+                    style={{ backgroundColor: '#FFFFFF', borderColor: '#FECDD3', color: '#9F1239', fontWeight: 600 }}
+                    title="Trigger immediate sequential siren and voice playback on all active TVs"
+                  >
+                    <Volume2 size={14} />
+                    <span>Speak Now</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleVoiceStop}
+                    disabled={activeVoiceLoading}
+                    className="btn btn-sm btn-outline"
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderColor: '#FECDD3',
+                      color: activeAnnouncement.voiceStopped ? '#059669' : '#DC2626',
+                      fontWeight: 600,
+                    }}
+                    title={
+                      activeAnnouncement.voiceStopped
+                        ? 'Resume voice repeats on active emergency'
+                        : 'Silence voice speech immediately while keeping the on-screen emergency takeover'
+                    }
+                  >
+                    {activeAnnouncement.voiceStopped ? <Play size={14} /> : <VolumeX size={14} />}
+                    <span>{activeAnnouncement.voiceStopped ? 'Resume Voice' : 'Stop Voice'}</span>
+                  </button>
+                </>
+              )}
+
+              {canDismiss && (
+                <button
+                  type="button"
+                  onClick={handleDismiss}
+                  disabled={cancelling}
+                  className="btn btn-sm btn-danger"
+                  style={{ fontWeight: 600 }}
+                >
+                  <XCircle size={14} />
+                  <span>Dismiss Emergency</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Voice & Repeat Status Line */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+              paddingTop: '10px',
+              borderTop: '1px solid rgba(225, 29, 72, 0.15)',
+              fontSize: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', color: '#881337', flexWrap: 'wrap' }}>
+              <span>
+                <strong>Target:</strong>{' '}
+                {activeAnnouncement.targetType === 'ALL'
+                  ? 'Hospital-Wide (All TVs)'
+                  : activeAnnouncement.targetIds?.join(', ')}
+              </span>
+              <span>
+                <strong>Voice Status:</strong>{' '}
+                {activeAnnouncement.voiceStopped ? (
+                  <span style={{ color: '#B91C1C', fontWeight: 600 }}>Silenced (Screen Active)</span>
+                ) : activeAnnouncement.repeatEnabled ? (
+                  <span style={{ color: '#047857', fontWeight: 600 }}>
+                    Active (Repeats every {activeAnnouncement.repeatIntervalSeconds || 60}s)
+                  </span>
+                ) : (
+                  <span style={{ color: '#4B5563', fontWeight: 600 }}>Spoken Once</span>
+                )}
+              </span>
+              <span>
+                <strong>Language:</strong>{' '}
+                {activeAnnouncement.language === 'hi'
+                  ? 'Hindi'
+                  : activeAnnouncement.language === 'en'
+                  ? 'English'
+                  : 'Bilingual (Hindi + English)'}
+              </span>
+            </div>
+
+            {canControlVoiceOnActive && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: '#881337', fontWeight: 600 }}>Adjust Repeat:</span>
+                {[
+                  { label: '15s', sec: 15 },
+                  { label: '30s', sec: 30 },
+                  { label: '1m', sec: 60 },
+                  { label: '2m', sec: 120 },
+                  { label: '5m', sec: 300 },
+                ].map((preset) => (
+                  <button
+                    key={preset.sec}
+                    type="button"
+                    onClick={() => handleUpdateRepeatInterval(preset.sec, true)}
+                    disabled={activeVoiceLoading}
+                    className="btn btn-xs"
+                    style={{
+                      fontSize: '11px',
+                      padding: '2px 8px',
+                      backgroundColor:
+                        activeAnnouncement.repeatIntervalSeconds === preset.sec && activeAnnouncement.repeatEnabled
+                          ? '#BE123C'
+                          : '#FFFFFF',
+                      color:
+                        activeAnnouncement.repeatIntervalSeconds === preset.sec && activeAnnouncement.repeatEnabled
+                          ? '#FFFFFF'
+                          : '#881337',
+                      border: '1px solid #FDA4AF',
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateRepeatInterval(activeAnnouncement.repeatIntervalSeconds || 60, false)
+                  }
+                  disabled={activeVoiceLoading}
+                  className="btn btn-xs"
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 8px',
+                    backgroundColor: !activeAnnouncement.repeatEnabled ? '#BE123C' : '#FFFFFF',
+                    color: !activeAnnouncement.repeatEnabled ? '#FFFFFF' : '#881337',
+                    border: '1px solid #FDA4AF',
+                  }}
+                >
+                  Once
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main 2-Column Interface: Left Config, Right Live TV Preview */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '24px' }}>
         {/* Left: Emergency Configuration Form */}
@@ -286,6 +623,29 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
           </div>
 
           <form onSubmit={handleBroadcast} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* Global Emergency Sound Warning Banner */}
+            {globalSoundEnabled === false && (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  backgroundColor: '#FFFBEB',
+                  border: '1px solid #FCD34D',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  color: '#92400E',
+                  fontSize: '12px',
+                  lineHeight: '1.4',
+                }}
+              >
+                <AlertTriangle size={18} style={{ color: '#D97706', flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>Global Emergency Sound is Disabled:</strong> TV emergency audio is turned OFF hospital-wide in Settings &gt; TV Policy. TVs will display the takeover alert visually, but will not play the alert chime or voice notes.
+                </div>
+              </div>
+            )}
+
             {/* 1. Alert Type */}
             {canSeverity && (
             <div>
@@ -496,34 +856,147 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Optional Separate Hindi Voice Text */}
+            {(language === 'hi' || language === 'both') && (
+              <div>
+                <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>Hindi Voice Announcement (Optional)</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 400 }}>Defaults to message body if blank</span>
+                </label>
+                <textarea
+                  className="form-textarea"
+                  rows={2}
+                  value={textHindi}
+                  onChange={(e) => setTextHindi(e.target.value)}
+                  placeholder="हिंदी में बोले जाने वाला संदेश लिखें... (उदा: ध्यान दें, आपातकालीन स्थिति...)"
+                />
+              </div>
+            )}
+
+            {/* Optional Separate English Voice Text */}
+            {(language === 'en' || language === 'both') && (
+              <div>
+                <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>English Voice Announcement (Optional)</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 400 }}>Defaults to message body if blank</span>
+                </label>
+                <textarea
+                  className="form-textarea"
+                  rows={2}
+                  value={textEnglish}
+                  onChange={(e) => setTextEnglish(e.target.value)}
+                  placeholder="Enter English voice text... (e.g. Attention please, emergency team report immediately...)"
+                />
+              </div>
+            )}
+
+            {/* Repeat Schedule */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label className="form-label" style={{ marginBottom: 0 }}>Voice Repeat Schedule</label>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setRepeatEnabled(true)}
+                    className={repeatEnabled ? 'btn btn-primary btn-xs' : 'btn btn-outline btn-xs'}
+                    style={{ fontSize: '11px', padding: '3px 8px' }}
+                  >
+                    Repeat ON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRepeatEnabled(false)}
+                    className={!repeatEnabled ? 'btn btn-primary btn-xs' : 'btn btn-outline btn-xs'}
+                    style={{ fontSize: '11px', padding: '3px 8px' }}
+                  >
+                    Speak Once
+                  </button>
+                </div>
+              </div>
+
+              {repeatEnabled && (
+                <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(60px, 1fr))', gap: '6px' }}>
+                    {[
+                      { label: '15 sec', sec: 15 },
+                      { label: '30 sec', sec: 30 },
+                      { label: '1 min', sec: 60 },
+                      { label: '2 min', sec: 120 },
+                      { label: '5 min', sec: 300 },
+                    ].map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => setRepeatIntervalSeconds(item.sec)}
+                        className={repeatIntervalSeconds === item.sec ? 'btn btn-secondary btn-sm' : 'btn btn-outline btn-sm'}
+                        style={{ fontSize: '11px', padding: '5px 4px' }}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {duration > 0 && duration <= repeatIntervalSeconds && (
+                    <div style={{ fontSize: '11px', color: '#B45309', backgroundColor: '#FEF3C7', padding: '6px 10px', borderRadius: '4px', fontWeight: 500 }}>
+                      ℹ️ This will be spoken only once (broadcast duration is shorter than repeat interval).
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             </>
             )}
 
             {/* Audio Settings */}
-            {canAudio && (
-            <div>
-              <label className="form-label">Audio &amp; Voice Options</label>
-              <div style={{ display: 'flex', gap: '20px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+            {canAudio ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <label className="form-label" style={{ marginBottom: 0 }}>Audio &amp; Voice Options</label>
+                <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                    <input
+                      type="checkbox"
+                      checked={playBeep}
+                      onChange={(e) => setPlayBeep(e.target.checked)}
+                      style={{ accentColor: 'var(--primary)', width: '16px', height: '16px' }}
+                    />
+                    <span>Play Siren / Alert Chime First</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                    <input
+                      type="checkbox"
+                      checked={useTts}
+                      onChange={(e) => setUseTts(e.target.checked)}
+                      style={{ accentColor: 'var(--primary)', width: '16px', height: '16px' }}
+                    />
+                    <span>Speak Voice Announcement (TTS)</span>
+                  </label>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-main)' }}>
+                      Emergency Broadcast Volume: <strong>{emergencyVolume}%</strong>
+                    </span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                      Overrides TV mute &amp; volume; restores when dismissed
+                    </span>
+                  </div>
                   <input
-                    type="checkbox"
-                    checked={playBeep}
-                    onChange={(e) => setPlayBeep(e.target.checked)}
-                    style={{ accentColor: 'var(--primary)', width: '16px', height: '16px' }}
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={emergencyVolume}
+                    onChange={(e) => setEmergencyVolume(Number(e.target.value))}
+                    style={{ width: '100%', accentColor: 'var(--primary)' }}
                   />
-                  <span>Play 1-Time Alert Beep Sound</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
-                  <input
-                    type="checkbox"
-                    checked={useTts}
-                    onChange={(e) => setUseTts(e.target.checked)}
-                    style={{ accentColor: 'var(--primary)', width: '16px', height: '16px' }}
-                  />
-                  <span>Auto-Speak Message (Voice Note / TTS)</span>
-                </label>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', padding: '6px 0' }}>
+                🔒 Siren &amp; voice overrides require Audio Controls permission (standard 100% siren and voice note will be broadcasted).
+              </div>
             )}
 
             {/* 5. Heading */}

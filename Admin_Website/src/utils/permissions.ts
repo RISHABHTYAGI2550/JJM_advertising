@@ -85,6 +85,7 @@ export function createDefaultDenyPermissions(): UserPermissions {
         targetScopeControls: false,
         durationAndLanguageControls: false,
         audioControls: false,
+        speakStopVoice: false,
         viewHistory: false,
       },
       screens: {
@@ -110,6 +111,12 @@ export function createDefaultDenyPermissions(): UserPermissions {
         cmdMinimizeApp: false,
         cmdBringToFront: false,
         perScreenEmergency: false,
+        controlSound: false,
+        controlSoundAllTvs: false,
+        speakTemplate: false,
+        manageAutoSpeak: false,
+        makeAnnouncement: false,
+        announceAllTvs: false,
         viewCommandHistory: false,
         openPublicDisplayLink: false,
         openHmsLink: false,
@@ -420,6 +427,28 @@ export function togglePermissionWithDependencies(
         queue.push(pDep);
       }
     }
+
+    // Page-level essentials when enabling a page
+    if (key === 'tabs.floorOverview') {
+      const f = next.innerTabs.floorOverview;
+      if (!f.overview && !f.manageFloors && !f.editDepartments) {
+        next = setPermPath(next, 'innerTabs.floorOverview.overview', true);
+      }
+    } else if (key === 'tabs.campaigns') {
+      const c = next.innerTabs.campaigns;
+      if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+        next = setPermPath(next, 'innerTabs.campaigns.active', true);
+      }
+    } else if (key === 'tabs.settings') {
+      const s = next.innerTabs.settings;
+      if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+        next = setPermPath(next, 'innerTabs.settings.general', true);
+      }
+    } else if (key === 'tabs.dashboard') {
+      if (!next.actions.dashboard.viewKpis) {
+        next = setPermPath(next, 'actions.dashboard.viewKpis', true);
+      }
+    }
   } else {
     let changed = true;
     while (changed) {
@@ -432,7 +461,117 @@ export function togglePermissionWithDependencies(
           }
         }
       }
+
+      // Untick page tab if all inner tabs or widgets were unticked
+      if (next.tabs.floorOverview) {
+        const f = next.innerTabs.floorOverview;
+        if (!f.overview && !f.manageFloors && !f.editDepartments) {
+          next = setPermPath(next, 'tabs.floorOverview', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.campaigns) {
+        const c = next.innerTabs.campaigns;
+        if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+          next = setPermPath(next, 'tabs.campaigns', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.settings) {
+        const s = next.innerTabs.settings;
+        if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+          next = setPermPath(next, 'tabs.settings', false);
+          changed = true;
+        }
+      }
+      if (next.tabs.dashboard) {
+        const anyDashAction = Object.values(next.actions.dashboard).some(Boolean);
+        if (!anyDashAction) {
+          next = setPermPath(next, 'tabs.dashboard', false);
+          changed = true;
+        }
+      }
     }
   }
+  return next;
+}
+
+export function enforcePermissionDependencies(
+  perms: UserPermissions,
+  registry: PermissionRegistryEntry[]
+): UserPermissions {
+  const map = new Map(registry.map((r) => [r.key, r]));
+  let next = normalizePermissions(perms);
+
+  for (const entryItem of registry) {
+    if (getPermPath(next, entryItem.key)) {
+      const queue = [...entryItem.dependencies];
+      const visited = new Set<string>([entryItem.key]);
+      while (queue.length > 0) {
+        const depKey = queue.shift()!;
+        if (visited.has(depKey)) continue;
+        visited.add(depKey);
+        next = setPermPath(next, depKey, true);
+        for (const parentDep of map.get(depKey)?.dependencies || []) {
+          queue.push(parentDep);
+        }
+      }
+    }
+  }
+
+  if (next.tabs.floorOverview) {
+    const f = next.innerTabs.floorOverview;
+    if (!f.overview && !f.manageFloors && !f.editDepartments) {
+      next.innerTabs.floorOverview.overview = true;
+    }
+  }
+  if (next.tabs.campaigns) {
+    const c = next.innerTabs.campaigns;
+    if (!c.active && !c.scheduled && !c.paused && !c.expired) {
+      next.innerTabs.campaigns.active = true;
+    }
+  }
+  if (next.tabs.settings) {
+    const s = next.innerTabs.settings;
+    if (!s.general && !s.hospital && !s.tv && !s.queue && !s.network && !s.notifications) {
+      next.innerTabs.settings.general = true;
+    }
+  }
+  if (next.tabs.dashboard) {
+    const anyDash = Object.values(next.actions.dashboard).some(Boolean);
+    if (!anyDash || !next.actions.dashboard.viewKpis) {
+      next.actions.dashboard.viewKpis = true;
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const entryItem of registry) {
+      if (getPermPath(next, entryItem.key)) {
+        if (entryItem.dependencies.some((d) => !getPermPath(next, d))) {
+          next = setPermPath(next, entryItem.key, false);
+          changed = true;
+        }
+      }
+    }
+    if (next.tabs.floorOverview && !next.innerTabs.floorOverview.overview && !next.innerTabs.floorOverview.manageFloors && !next.innerTabs.floorOverview.editDepartments) {
+      next.tabs.floorOverview = false;
+      changed = true;
+    }
+    if (next.tabs.campaigns && !next.innerTabs.campaigns.active && !next.innerTabs.campaigns.scheduled && !next.innerTabs.campaigns.paused && !next.innerTabs.campaigns.expired) {
+      next.tabs.campaigns = false;
+      changed = true;
+    }
+    if (next.tabs.settings && !next.innerTabs.settings.general && !next.innerTabs.settings.hospital && !next.innerTabs.settings.tv && !next.innerTabs.settings.queue && !next.innerTabs.settings.network && !next.innerTabs.settings.notifications) {
+      next.tabs.settings = false;
+      changed = true;
+    }
+    if (next.tabs.dashboard && !Object.values(next.actions.dashboard).some(Boolean)) {
+      next.tabs.dashboard = false;
+      changed = true;
+    }
+  }
+
   return next;
 }
