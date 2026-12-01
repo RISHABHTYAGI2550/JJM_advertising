@@ -1,0 +1,142 @@
+name: Build and Release TV APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v2.1.1). Leave empty to auto-generate from pubspec.yaml + run number.'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    name: Build & Publish Android TV APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: JJM_TV_player
+        run: flutter pub get
+
+      - name: Run Flutter analyzer
+        working-directory: JJM_TV_player
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        working-directory: JJM_TV_player
+        run: flutter test
+
+      - name: Configure optional release keystore from secrets
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$STORE_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > JJM_TV_player/android/release-keystore.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release-keystore.jks\n' \
+              "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > JJM_TV_player/android/key.properties
+            echo "Configured release signing keystore."
+          else
+            echo "Release keystore secrets not set; build.gradle.kts fallback signing will be used."
+          fi
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          PUBSPEC_VER=$(grep -E '^version:' JJM_TV_player/pubspec.yaml | awk '{print $2}' | tr -d '\r')
+          APP_VER_NAME="${PUBSPEC_VER%%+*}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v${APP_VER_NAME}-build.${{ github.run_number }}"
+          fi
+          SAFE_TAG=$(printf '%s' "$TAG" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$PUBSPEC_VER" >> "$GITHUB_OUTPUT"
+          echo "apk_name=JJM-TV-Player-${SAFE_TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK
+        working-directory: JJM_TV_player
+        run: flutter build apk --release
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: |
+          rm -f JJM_TV_player/android/release-keystore.jks
+          rm -f JJM_TV_player/android/key.properties
+
+      - name: Prepare release artifacts
+        run: |
+          mkdir -p release_artifacts
+          cp JJM_TV_player/build/app/outputs/flutter-apk/app-release.apk release_artifacts/app-release.apk
+          cp JJM_TV_player/build/app/outputs/flutter-apk/app-release.apk "release_artifacts/${{ steps.meta.outputs.apk_name }}"
+          (cd release_artifacts && sha256sum app-release.apk "${{ steps.meta.outputs.apk_name }}" > SHA256SUMS.txt)
+
+      - name: Upload workflow APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jjm-tv-player-apk
+          path: release_artifacts/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          PUBSPEC_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ inputs.prerelease || false }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "release_artifacts/app-release.apk" \
+              "release_artifacts/$APK_NAME" \
+              "release_artifacts/SHA256SUMS.txt" \
+              --clobber
+          else
+            PRERELEASE_FLAG=""
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_FLAG="--prerelease"
+            fi
+            gh release create "$RELEASE_TAG" \
+              "release_artifacts/app-release.apk" \
+              "release_artifacts/$APK_NAME" \
+              "release_artifacts/SHA256SUMS.txt" \
+              --target "${{ github.sha }}" \
+              --title "JJM TV Player $RELEASE_TAG" \
+              --notes "Automated Android TV APK build from commit ${{ github.sha }} (pubspec version: ${PUBSPEC_VERSION}). Backend URL: https://tvads.jjmhospitalkashipur.com" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi

@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.io.File
 import java.io.FileInputStream
 
 plugins {
@@ -14,10 +15,36 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localProperties.load(FileInputStream(localPropertiesFile))
+}
+
+val resolvedNdkVersion: String = run {
+    val preferred = flutter.ndkVersion
+    val sdkDirPath = localProperties.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME")
+    if (!sdkDirPath.isNullOrBlank()) {
+        val ndkRoot = File(sdkDirPath, "ndk")
+        val preferredDir = File(ndkRoot, preferred)
+        if (File(preferredDir, "source.properties").exists()) {
+            preferred
+        } else {
+            ndkRoot.listFiles()
+                ?.filter { it.isDirectory && File(it, "source.properties").exists() }
+                ?.map { it.name }
+                ?.sortedDescending()
+                ?.firstOrNull() ?: preferred
+        }
+    } else {
+        preferred
+    }
+}
+
 android {
     namespace = "com.jjm.tv"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = resolvedNdkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
