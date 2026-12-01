@@ -25,6 +25,7 @@ import { usePermissions } from '../context/PermissionContext';
 import { ScreenSoundControl } from './ScreenSoundControl';
 import { AnnouncementModal } from './AnnouncementModal';
 import { AutoSpeakModal } from './AutoSpeakModal';
+import { ErrorBoundary } from './ErrorBoundary';
 
 interface ScreenDetailModalProps {
   screen: Screen | null;
@@ -834,32 +835,46 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
         </div>
       </div>
 
-      {showAnnouncementModal && (
-        <AnnouncementModal
-          isOpen={showAnnouncementModal}
-          targetType="single"
-          targetId={screen.id}
-          targetName={screen.name}
-          screens={[screen]}
-          onClose={() => setShowAnnouncementModal(false)}
-          onSuccess={() => onRefreshList()}
-        />
-      )}
+      <ErrorBoundary
+        isModal
+        resetKey={`screen-announce-${screen.id}-${String(showAnnouncementModal)}`}
+        scopeLabel="Make Remote Announcement"
+        onClose={() => setShowAnnouncementModal(false)}
+      >
+        {showAnnouncementModal && (
+          <AnnouncementModal
+            isOpen={showAnnouncementModal}
+            targetType="single"
+            targetId={screen.id}
+            targetName={screen.name}
+            screens={[screen]}
+            onClose={() => setShowAnnouncementModal(false)}
+            onSuccess={() => onRefreshList()}
+          />
+        )}
+      </ErrorBoundary>
 
-      {showAutoSpeakModal && (
-        <AutoSpeakModal
-          isOpen={showAutoSpeakModal}
-          targetType="single"
-          targetId={screen.id}
-          targetName={screen.name}
-          screens={[screen]}
-          initialEnabled={screen.autoSpeakEnabled ?? true}
-          initialIntervalMinutes={screen.autoSpeakIntervalMinutes ?? 5}
-          initialLanguage={screen.autoSpeakLanguage ?? 'both'}
-          onClose={() => setShowAutoSpeakModal(false)}
-          onSuccess={() => onRefreshList()}
-        />
-      )}
+      <ErrorBoundary
+        isModal
+        resetKey={`screen-autospeak-${screen.id}-${String(showAutoSpeakModal)}`}
+        scopeLabel="TV Auto-Speak Settings"
+        onClose={() => setShowAutoSpeakModal(false)}
+      >
+        {showAutoSpeakModal && (
+          <AutoSpeakModal
+            isOpen={showAutoSpeakModal}
+            targetType="single"
+            targetId={screen.id}
+            targetName={screen.name}
+            screens={[screen]}
+            initialEnabled={screen.autoSpeakEnabled ?? true}
+            initialIntervalMinutes={screen.autoSpeakIntervalMinutes ?? 5}
+            initialLanguage={screen.autoSpeakLanguage ?? 'both'}
+            onClose={() => setShowAutoSpeakModal(false)}
+            onSuccess={() => onRefreshList()}
+          />
+        )}
+      </ErrorBoundary>
     </div>
   );
 };

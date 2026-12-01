@@ -16,6 +16,7 @@ import { evaluateDoctorSchedule, formatScreenContentLabel } from '../utils/visit
 import { getDoctorNoticeTheme } from '../utils/doctorThemes';
 import { api } from '../services/api';
 import { usePermissions } from '../context/PermissionContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface LiveFeedsProps {
   screens: Screen[];
@@ -289,8 +290,9 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
 
           {canRefresh && (
             <button
+              type="button"
               className="btn btn-outline btn-sm"
-              onClick={onRefresh}
+              onClick={() => onRefresh()}
               disabled={isRefreshing}
             >
               <RefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
@@ -504,74 +506,81 @@ export const LiveFeeds: React.FC<LiveFeedsProps> = ({
       )}
 
       {/* Fullscreen Modal Preview */}
-      {fullscreenFeed && (() => {
-        const fsDept = departments.find((d) => d.id === fullscreenFeed.departmentId);
-        const fsEval = fsDept ? evaluateDoctorSchedule(fsDept, nowDate) : null;
-        const fsUnavailable = fsEval?.status === 'ON_LEAVE' || fsEval?.status === 'OFF_HOURS';
-        return (
-        <div className="modal-overlay" onClick={() => setFullscreenFeed(null)}>
-          <div
-            className="modal-content"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '900px', width: '95%' }}
-          >
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Tv size={18} color="var(--primary)" />
-                <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dark)' }}>
-                  {fullscreenFeed.name} — Fullscreen Live Feed
-                </h3>
+      <ErrorBoundary
+        isModal
+        resetKey={`live-feed-${fullscreenFeed?.id || 'none'}`}
+        scopeLabel="Fullscreen Live Feed"
+        onClose={() => setFullscreenFeed(null)}
+      >
+        {fullscreenFeed && (() => {
+          const fsDept = departments.find((d) => d.id === fullscreenFeed.departmentId);
+          const fsEval = fsDept ? evaluateDoctorSchedule(fsDept, nowDate) : null;
+          const fsUnavailable = fsEval?.status === 'ON_LEAVE' || fsEval?.status === 'OFF_HOURS';
+          return (
+          <div className="modal-overlay" onClick={() => setFullscreenFeed(null)}>
+            <div
+              className="modal-content"
+              onClick={(e) => e.stopPropagation()}
+              style={{ maxWidth: '900px', width: '95%' }}
+            >
+              <div className="modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Tv size={18} color="var(--primary)" />
+                  <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--dark)' }}>
+                    {fullscreenFeed.name} — Fullscreen Live Feed
+                  </h3>
+                </div>
+                <button
+                  className="btn-ghost"
+                  onClick={() => setFullscreenFeed(null)}
+                  style={{ padding: '4px' }}
+                >
+                  <X size={18} />
+                </button>
               </div>
-              <button
-                className="btn-ghost"
-                onClick={() => setFullscreenFeed(null)}
-                style={{ padding: '4px' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
 
-            <div className="modal-body" style={{ padding: '16px', backgroundColor: '#0B0A11' }}>
-              <div style={{ width: '100%', aspectRatio: '16 / 9', position: 'relative' }}>
-                {fsUnavailable && fsEval ? (
-                  renderDoctorNoticePreview(fsDept, fsEval, false)
-                ) : fullscreenFeed.latestSnapshot ? (
-                  <img
-                    src={fullscreenFeed.latestSnapshot}
-                    alt={fullscreenFeed.name}
-                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                  />
-                ) : fullscreenFeed.queueUrl ? (
-                  <iframe
-                    src={fullscreenFeed.queueUrl}
-                    title={fullscreenFeed.name}
-                    style={{ width: '100%', height: '100%', border: 'none' }}
-                  />
-                ) : (
-                  <div style={{ color: '#FFFFFF', textAlign: 'center', paddingTop: '80px' }}>
-                    No display signal active
-                  </div>
-                )}
+              <div className="modal-body" style={{ padding: '16px', backgroundColor: '#0B0A11' }}>
+                <div style={{ width: '100%', aspectRatio: '16 / 9', position: 'relative' }}>
+                  {fsUnavailable && fsEval ? (
+                    renderDoctorNoticePreview(fsDept, fsEval, false)
+                  ) : fullscreenFeed.latestSnapshot ? (
+                    <img
+                      src={fullscreenFeed.latestSnapshot}
+                      alt={fullscreenFeed.name}
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  ) : fullscreenFeed.queueUrl ? (
+                    <iframe
+                      src={fullscreenFeed.queueUrl}
+                      title={fullscreenFeed.name}
+                      style={{ width: '100%', height: '100%', border: 'none' }}
+                    />
+                  ) : (
+                    <div style={{ color: '#FFFFFF', textAlign: 'center', paddingTop: '80px' }}>
+                      No display signal active
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div className="modal-footer">
-              <div style={{ marginRight: 'auto', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                {fsUnavailable && fsEval
-                  ? `Doctor Status: ${fsEval.status === 'ON_LEAVE' ? 'On Leave' : 'Outside Visiting Hours'} (Queue hidden)`
-                  : `Queue URL: ${fullscreenFeed.queueUrl || 'Not configured'}`}
+              <div className="modal-footer">
+                <div style={{ marginRight: 'auto', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  {fsUnavailable && fsEval
+                    ? `Doctor Status: ${fsEval.status === 'ON_LEAVE' ? 'On Leave' : 'Outside Visiting Hours'} (Queue hidden)`
+                    : `Queue URL: ${fullscreenFeed.queueUrl || 'Not configured'}`}
+                </div>
+                <button
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setFullscreenFeed(null)}
+                >
+                  Close Fullscreen
+                </button>
               </div>
-              <button
-                className="btn btn-outline btn-sm"
-                onClick={() => setFullscreenFeed(null)}
-              >
-                Close Fullscreen
-              </button>
             </div>
           </div>
-        </div>
-        );
-      })()}
+          );
+        })()}
+      </ErrorBoundary>
     </div>
   );
 };

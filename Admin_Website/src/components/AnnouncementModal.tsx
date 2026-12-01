@@ -12,7 +12,8 @@ import {
   Info,
 } from 'lucide-react';
 import { api } from '../services/api';
-import { Screen } from '../types';
+import { BulkDispatchApiResponse, BulkDispatchResult, Screen } from '../types';
+import { getApiErrorMessage, parseBulkDispatchResult } from '../utils/dispatchResults';
 
 export interface AnnouncementModalProps {
   isOpen: boolean;
@@ -23,13 +24,6 @@ export interface AnnouncementModalProps {
   screens?: Screen[];
   departmentIds?: string[];
   onSuccess?: () => void;
-}
-
-interface PerTvResult {
-  screenId: string;
-  screenName: string;
-  status: 'applied' | 'pending-offline' | 'failed';
-  message?: string;
 }
 
 export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
@@ -50,10 +44,7 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [results, setResults] = useState<{
-    summary: { total: number; applied: number; pendingOffline: number; failed: number };
-    items: PerTvResult[];
-  } | null>(null);
+  const [results, setResults] = useState<BulkDispatchResult | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -123,7 +114,7 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
 
     try {
       setSubmitting(true);
-      const res = await api.post('/screens/announcements', {
+      const res = await api.post<BulkDispatchApiResponse>('/screens/announcements', {
         targetType,
         targetId,
         language,
@@ -133,14 +124,20 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
       });
 
       if (res.data?.success) {
-        setResults(res.data.results);
-        setSuccessMsg(res.data.message || 'Announcement broadcast completed');
+        const parsed = parseBulkDispatchResult(res.data);
+        setResults(parsed);
+        setSuccessMsg(
+          res.data.message ||
+            `Announcement dispatched (${parsed.summary.applied} online, ${parsed.summary.pendingOffline} offline${
+              parsed.summary.failed > 0 ? `, ${parsed.summary.failed} failed` : ''
+            })`
+        );
         if (onSuccess) onSuccess();
       } else {
         setError(res.data?.message || 'Failed to dispatch announcement');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to dispatch announcement');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to dispatch announcement'));
     } finally {
       setSubmitting(false);
     }
@@ -151,18 +148,24 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
     setSuccessMsg(null);
     try {
       setStopping(true);
-      const res = await api.post('/screens/bulk/stop-speech', {
+      const res = await api.post<BulkDispatchApiResponse>('/screens/bulk/stop-speech', {
         targetType,
         targetId,
       });
       if (res.data?.success) {
-        setSuccessMsg(res.data.message || 'Speech stopped successfully');
+        const stoppedCount = typeof res.data.stoppedCount === 'number' ? res.data.stoppedCount : 0;
+        setSuccessMsg(
+          res.data.message ||
+            (stoppedCount > 0
+              ? `Stop speech sent to ${stoppedCount} online TV(s)`
+              : 'No online target TVs were available to stop speech')
+        );
         if (onSuccess) onSuccess();
       } else {
         setError(res.data?.message || 'Failed to stop speech');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to stop speech');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to stop speech'));
     } finally {
       setStopping(false);
     }
@@ -574,6 +577,19 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
                 fontSize: '12px',
               }}
             >
+              {results.warning && (
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    backgroundColor: '#FEF3C7',
+                    borderBottom: '1px solid #FDE68A',
+                    color: '#92400E',
+                    fontSize: '11px',
+                  }}
+                >
+                  {results.warning}
+                </div>
+              )}
               <div
                 style={{
                   padding: '10px 12px',
@@ -597,7 +613,7 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
                 </div>
               </div>
               <div style={{ maxHeight: '180px', overflowY: 'auto' }}>
-                {results.items.map((it) => (
+                {results.results.map((it) => (
                   <div
                     key={it.screenId}
                     style={{
@@ -622,6 +638,9 @@ export const AnnouncementModal: React.FC<AnnouncementModalProps> = ({
                       >
                         {it.screenName}
                       </span>
+                      {it.voiceWarning && (
+                        <span style={{ fontSize: '10px', color: '#B45309' }}>({it.voiceWarning})</span>
+                      )}
                     </div>
                     <span
                       title={it.message}

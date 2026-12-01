@@ -13,7 +13,17 @@ import {
   Info,
 } from 'lucide-react';
 import { api } from '../services/api';
-import { Screen } from '../types';
+import {
+  BulkDispatchApiResponse,
+  BulkDispatchResult,
+  DepartmentNoticeSpeechResponse,
+  Screen,
+} from '../types';
+import {
+  getApiErrorMessage,
+  parseBulkDispatchResult,
+  parseNoticeSpeechResponse,
+} from '../utils/dispatchResults';
 
 export interface NoticeSpeechModalProps {
   isOpen: boolean;
@@ -22,29 +32,6 @@ export interface NoticeSpeechModalProps {
   departmentName: string;
   screens?: Screen[];
   onSuccess?: () => void;
-}
-
-interface NoticeSpeechData {
-  status: string;
-  speechTextHindi: string;
-  speechTextEnglish: string;
-  autoSpeechTextHindi: string;
-  autoSpeechTextEnglish: string;
-  isCustom: boolean;
-  doctor: {
-    doctorName?: string;
-    leaveDates?: string;
-    leaveMessage?: string;
-    visitingTime?: string;
-    nextVisit?: string;
-  };
-}
-
-interface PerTvResult {
-  screenId: string;
-  screenName: string;
-  status: 'applied' | 'pending-offline' | 'failed';
-  message?: string;
 }
 
 export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
@@ -56,7 +43,7 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
   onSuccess,
 }) => {
   const [loading, setLoading] = useState<boolean>(true);
-  const [data, setData] = useState<NoticeSpeechData | null>(null);
+  const [data, setData] = useState<DepartmentNoticeSpeechResponse | null>(null);
   const [textHindi, setTextHindi] = useState<string>('');
   const [textEnglish, setTextEnglish] = useState<string>('');
   const [language, setLanguage] = useState<'hi' | 'en' | 'both'>('both');
@@ -65,10 +52,7 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
   const [stopping, setStopping] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [results, setResults] = useState<{
-    summary: { total: number; applied: number; pendingOffline: number; failed: number };
-    items: PerTvResult[];
-  } | null>(null);
+  const [results, setResults] = useState<BulkDispatchResult | null>(null);
 
   const deptScreens = useMemo(
     () => screens.filter((s) => s.departmentId === departmentId),
@@ -87,16 +71,19 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
     try {
       setLoading(true);
       setError(null);
-      const res = await api.get(`/departments/${departmentId}/notice-speech`);
+      const res = await api.get<DepartmentNoticeSpeechResponse>(
+        `/departments/${departmentId}/notice-speech`
+      );
       if (res.data?.success) {
-        setData(res.data.data);
-        setTextHindi(res.data.data.speechTextHindi || '');
-        setTextEnglish(res.data.data.speechTextEnglish || '');
+        const parsed = parseNoticeSpeechResponse(res.data);
+        setData(parsed);
+        setTextHindi(parsed.speechTextHindi);
+        setTextEnglish(parsed.speechTextEnglish);
       } else {
         setError(res.data?.message || 'Failed to load notice speech');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to load notice speech');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to load notice speech'));
     } finally {
       setLoading(false);
     }
@@ -129,10 +116,16 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
         textHindi.trim() === (data?.autoSpeechTextHindi || '').trim() &&
         textEnglish.trim() === (data?.autoSpeechTextEnglish || '').trim();
 
-      const res = await api.post(`/departments/${departmentId}/notice-speech`, {
-        customSpeechTextHindi: isAuto ? null : textHindi.trim(),
-        customSpeechTextEnglish: isAuto ? null : textEnglish.trim(),
-      });
+      const res = await api.post<{ success?: boolean; message?: string }>(
+        `/departments/${departmentId}/notice-speech`,
+        isAuto
+          ? { resetToAuto: true }
+          : {
+              resetToAuto: false,
+              textHindi: textHindi.trim(),
+              textEnglish: textEnglish.trim(),
+            }
+      );
       if (res.data?.success) {
         setSuccessMsg(
           isAuto ? 'Reset to automatic notice speech.' : 'Custom notice speech saved for department.'
@@ -142,8 +135,8 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
       } else {
         setError(res.data?.message || 'Failed to save notice speech');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to save notice speech');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to save notice speech'));
     } finally {
       setSavingCustom(false);
     }
@@ -153,6 +146,11 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
     setError(null);
     setSuccessMsg(null);
     setResults(null);
+
+    if (deptScreens.length === 0) {
+      setError('No TV screens are assigned to this department');
+      return;
+    }
 
     const needsHi = language === 'hi' || language === 'both';
     const needsEn = language === 'en' || language === 'both';
@@ -168,21 +166,30 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
 
     try {
       setSubmitting(true);
-      const res = await api.post(`/departments/${departmentId}/speak-notice`, {
-        language,
-        textHindi: needsHi ? textHindi.trim() : undefined,
-        textEnglish: needsEn ? textEnglish.trim() : undefined,
-      });
+      const res = await api.post<BulkDispatchApiResponse>(
+        `/departments/${departmentId}/speak-notice`,
+        {
+          language,
+          textHindi: needsHi ? textHindi.trim() : undefined,
+          textEnglish: needsEn ? textEnglish.trim() : undefined,
+        }
+      );
 
       if (res.data?.success) {
-        setResults(res.data.results);
-        setSuccessMsg(res.data.message || 'Notice speech sent to department TVs');
+        const parsed = parseBulkDispatchResult(res.data);
+        setResults(parsed);
+        setSuccessMsg(
+          res.data.message ||
+            `Notice speech sent (${parsed.summary.applied} online, ${parsed.summary.pendingOffline} offline${
+              parsed.summary.failed > 0 ? `, ${parsed.summary.failed} failed` : ''
+            })`
+        );
         if (onSuccess) onSuccess();
       } else {
         setError(res.data?.message || 'Failed to broadcast notice speech');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to broadcast notice speech');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to broadcast notice speech'));
     } finally {
       setSubmitting(false);
     }
@@ -193,15 +200,23 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
     setSuccessMsg(null);
     try {
       setStopping(true);
-      const res = await api.post(`/departments/${departmentId}/stop-notice`);
+      const res = await api.post<BulkDispatchApiResponse>(
+        `/departments/${departmentId}/stop-notice`
+      );
       if (res.data?.success) {
-        setSuccessMsg(res.data.message || 'Speech stopped');
+        const stoppedCount = typeof res.data.stoppedCount === 'number' ? res.data.stoppedCount : 0;
+        setSuccessMsg(
+          res.data.message ||
+            (stoppedCount > 0
+              ? `Stop speech sent to ${stoppedCount} online TV(s)`
+              : 'No online department TVs were available to stop speech')
+        );
         if (onSuccess) onSuccess();
       } else {
         setError(res.data?.message || 'Failed to stop speech');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to stop speech');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to stop speech'));
     } finally {
       setStopping(false);
     }
@@ -580,6 +595,19 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
                 fontSize: '12px',
               }}
             >
+              {results.warning && (
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    backgroundColor: '#FEF3C7',
+                    borderBottom: '1px solid #FDE68A',
+                    color: '#92400E',
+                    fontSize: '11px',
+                  }}
+                >
+                  {results.warning}
+                </div>
+              )}
               <div
                 style={{
                   padding: '10px 12px',
@@ -603,7 +631,7 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
                 </div>
               </div>
               <div style={{ maxHeight: '150px', overflowY: 'auto' }}>
-                {results.items.map((it) => (
+                {results.results.map((it) => (
                   <div
                     key={it.screenId}
                     style={{
@@ -628,8 +656,12 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
                       >
                         {it.screenName}
                       </span>
+                      {it.voiceWarning && (
+                        <span style={{ fontSize: '10px', color: '#B45309' }}>({it.voiceWarning})</span>
+                      )}
                     </div>
                     <span
+                      title={it.message}
                       style={{
                         padding: '2px 8px',
                         borderRadius: '6px',
@@ -649,7 +681,11 @@ export const NoticeSpeechModal: React.FC<NoticeSpeechModalProps> = ({
                             : '#B91C1C',
                       }}
                     >
-                      {it.status === 'failed' ? `Failed: ${it.message}` : it.status}
+                      {it.status === 'applied'
+                        ? 'Applied'
+                        : it.status === 'pending-offline'
+                        ? 'Pending (Offline)'
+                        : `Failed: ${it.message || 'Error'}`}
                     </span>
                   </div>
                 ))}

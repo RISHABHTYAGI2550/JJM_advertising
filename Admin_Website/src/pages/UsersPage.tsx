@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   Campaign,
   Department,
@@ -682,6 +683,12 @@ export const UsersPage: React.FC<UsersPageProps> = ({
       </div>
 
       {/* Add / Edit User Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`user-modal-${editingDetailsUser?.id || (userModalOpen ? 'new' : 'none')}`}
+        scopeLabel={editingDetailsUser ? 'Edit User' : 'Add User'}
+        onClose={() => setUserModalOpen(false)}
+      >
       {userModalOpen && (
         <div className="modal-overlay" onClick={() => setUserModalOpen(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '500px' }}>
@@ -847,8 +854,15 @@ export const UsersPage: React.FC<UsersPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* Reset Password Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`reset-pwd-${resetTarget?.id || 'none'}`}
+        scopeLabel="Reset Password"
+        onClose={() => setResetTarget(null)}
+      >
       {resetTarget && (
         <div className="modal-overlay" onClick={() => setResetTarget(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
@@ -957,8 +971,15 @@ export const UsersPage: React.FC<UsersPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* One-Time Password Display Dialog (NEVER persisted; cleared permanently on close) */}
+      <ErrorBoundary
+        isModal
+        resetKey={`one-time-${oneTimeDialog?.email || 'none'}`}
+        scopeLabel="One-Time Password"
+        onClose={() => setOneTimeDialog(null)}
+      >
       {oneTimeDialog && (
         <div className="modal-overlay">
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
@@ -1023,8 +1044,15 @@ export const UsersPage: React.FC<UsersPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* Delete Confirmation Dialog */}
+      <ErrorBoundary
+        isModal
+        resetKey={`delete-user-${deleteTarget?.id || 'none'}`}
+        scopeLabel="Delete User"
+        onClose={() => !deleting && setDeleteTarget(null)}
+      >
       {deleteTarget && (
         <div className="modal-overlay" onClick={() => !deleting && setDeleteTarget(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
@@ -1048,6 +1076,7 @@ export const UsersPage: React.FC<UsersPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </div>
   );
 };

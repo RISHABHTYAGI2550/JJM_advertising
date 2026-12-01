@@ -182,9 +182,11 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
     setFeedback(null);
     try {
       const res = await api.post('/emergency/speak-now');
-      if (res.data.success) {
+      if (res.data?.success && res.data?.announcement) {
         setActiveAnnouncement(res.data.announcement);
         setFeedback('Voice broadcast "Speak Now" triggered on active displays.');
+      } else if (res.data?.message) {
+        setFeedback(`Speak Now error: ${res.data.message}`);
       }
     } catch (err: any) {
       setFeedback(`Speak Now error: ${err.response?.data?.message || err.message}`);
@@ -200,13 +202,15 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
     try {
       const endpoint = isStopping ? '/emergency/stop-voice' : '/emergency/resume-voice';
       const res = await api.post(endpoint);
-      if (res.data.success) {
+      if (res.data?.success && res.data?.announcement) {
         setActiveAnnouncement(res.data.announcement);
         setFeedback(
           isStopping
             ? 'Voice playback stopped. Visual emergency alert remains on displays.'
             : 'Voice playback resumed.'
         );
+      } else if (res.data?.message) {
+        setFeedback(`Voice toggle error: ${res.data.message}`);
       }
     } catch (err: any) {
       setFeedback(`Voice toggle error: ${err.response?.data?.message || err.message}`);
@@ -223,11 +227,13 @@ export const EmergencyAnnouncements: React.FC<EmergencyAnnouncementsProps> = ({
         repeatIntervalSeconds: Math.max(15, intervalSec),
         repeatEnabled: enabled,
       });
-      if (res.data.success) {
+      if (res.data?.success && res.data?.announcement) {
         setActiveAnnouncement(res.data.announcement);
         setFeedback(
-          `Repeat interval updated to ${res.data.announcement.repeatIntervalSeconds}s (enabled: ${res.data.announcement.repeatEnabled}).`
+          `Repeat interval updated to ${res.data.announcement.repeatIntervalSeconds ?? intervalSec}s (enabled: ${res.data.announcement.repeatEnabled ?? enabled}).`
         );
+      } else if (res.data?.message) {
+        setFeedback(`Repeat update error: ${res.data.message}`);
       }
     } catch (err: any) {
       setFeedback(`Repeat update error: ${err.response?.data?.message || err.message}`);

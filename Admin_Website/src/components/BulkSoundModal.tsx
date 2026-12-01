@@ -10,7 +10,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { api } from '../services/api';
-import { Screen } from '../types';
+import { BulkDispatchApiResponse, BulkDispatchResult, Screen } from '../types';
+import { getApiErrorMessage, parseBulkDispatchResult } from '../utils/dispatchResults';
 
 export interface BulkSoundModalProps {
   isOpen: boolean;
@@ -25,13 +26,6 @@ export interface BulkSoundModalProps {
   onlineCount?: number;
   offlineCount?: number;
   onSuccess?: () => void;
-}
-
-interface PerTvResult {
-  screenId: string;
-  screenName: string;
-  status: 'applied' | 'pending-offline' | 'failed';
-  message?: string;
 }
 
 export const BulkSoundModal: React.FC<BulkSoundModalProps> = ({
@@ -53,10 +47,7 @@ export const BulkSoundModal: React.FC<BulkSoundModalProps> = ({
   const [muted, setMuted] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<{
-    summary: { total: number; applied: number; pendingOffline: number; failed: number };
-    items: PerTvResult[];
-  } | null>(null);
+  const [results, setResults] = useState<BulkDispatchResult | null>(null);
 
   const displayTitle = useMemo(() => {
     if (title) return title;
@@ -100,18 +91,15 @@ export const BulkSoundModal: React.FC<BulkSoundModalProps> = ({
         url = `/floors/${targetId}/sound`;
       }
 
-      const res = await api.post(url, payload);
+      const res = await api.post<BulkDispatchApiResponse>(url, payload);
       if (res.data?.success) {
-        setResults({
-          summary: res.data.summary,
-          items: res.data.results || [],
-        });
+        setResults(parseBulkDispatchResult(res.data));
         if (onSuccess) onSuccess();
       } else {
         setError(res.data?.message || 'Failed to apply sound settings.');
       }
-    } catch (err: any) {
-      setError(err?.response?.data?.message || err?.message || 'Failed to apply sound settings.');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to apply sound settings.'));
     } finally {
       setSubmitting(false);
     }
@@ -240,7 +228,7 @@ export const BulkSoundModal: React.FC<BulkSoundModalProps> = ({
 
             {/* Per-TV List */}
             <h4 style={{ fontSize: '13px', fontWeight: 600, color: 'var(--dark)', marginBottom: '8px' }}>
-              Per-TV Results ({results.items.length})
+              Per-TV Results ({results.results.length})
             </h4>
             <div
               style={{
@@ -251,7 +239,7 @@ export const BulkSoundModal: React.FC<BulkSoundModalProps> = ({
                 marginBottom: '20px',
               }}
             >
-              {results.items.map((item) => (
+              {results.results.map((item) => (
                 <div
                   key={item.screenId}
                   style={{

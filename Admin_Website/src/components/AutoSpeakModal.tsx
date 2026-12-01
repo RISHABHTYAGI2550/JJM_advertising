@@ -9,7 +9,8 @@ import {
   Info,
 } from 'lucide-react';
 import { api } from '../services/api';
-import { Screen } from '../types';
+import { BulkDispatchApiResponse, BulkDispatchResult, DeviceCommand, Screen } from '../types';
+import { getApiErrorMessage, parseBulkDispatchResult } from '../utils/dispatchResults';
 
 export interface AutoSpeakModalProps {
   isOpen: boolean;
@@ -23,13 +24,6 @@ export interface AutoSpeakModalProps {
   initialIntervalMinutes?: number;
   initialLanguage?: 'hi' | 'en' | 'both';
   onSuccess?: () => void;
-}
-
-interface PerTvResult {
-  screenId: string;
-  screenName: string;
-  status: 'applied' | 'pending-offline' | 'failed';
-  message?: string;
 }
 
 export const AutoSpeakModal: React.FC<AutoSpeakModalProps> = ({
@@ -51,10 +45,7 @@ export const AutoSpeakModal: React.FC<AutoSpeakModalProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [results, setResults] = useState<{
-    summary: { total: number; applied: number; pendingOffline: number; failed: number };
-    items: PerTvResult[];
-  } | null>(null);
+  const [results, setResults] = useState<BulkDispatchResult | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -106,19 +97,28 @@ export const AutoSpeakModal: React.FC<AutoSpeakModalProps> = ({
     try {
       setSubmitting(true);
       if (targetType === 'single' && targetId) {
-        const res = await api.post(`/screens/${targetId}/auto-speak`, {
+        const res = await api.post<{
+          success?: boolean;
+          message?: string;
+          screen?: Screen;
+          command?: DeviceCommand | null;
+        }>(`/screens/${targetId}/auto-speak`, {
           enabled,
           intervalMinutes: safeInterval,
           language,
         });
         if (res.data?.success) {
-          setSuccessMsg('Auto-speak settings applied to TV');
+          setSuccessMsg(
+            res.data.command
+              ? 'Auto-speak settings sent to TV'
+              : 'Auto-speak settings saved (TV is offline and will apply on reconnect)'
+          );
           if (onSuccess) onSuccess();
         } else {
           setError(res.data?.message || 'Failed to apply auto-speak settings');
         }
       } else {
-        const res = await api.post('/screens/bulk/auto-speak', {
+        const res = await api.post<BulkDispatchApiResponse>('/screens/bulk/auto-speak', {
           targetType,
           targetId,
           enabled,
@@ -126,15 +126,21 @@ export const AutoSpeakModal: React.FC<AutoSpeakModalProps> = ({
           language,
         });
         if (res.data?.success) {
-          setResults(res.data.results);
-          setSuccessMsg(res.data.message || 'Auto-speak settings applied');
+          const parsed = parseBulkDispatchResult(res.data);
+          setResults(parsed);
+          setSuccessMsg(
+            res.data.message ||
+              `Auto-speak updated (${parsed.summary.applied} online, ${parsed.summary.pendingOffline} offline${
+                parsed.summary.failed > 0 ? `, ${parsed.summary.failed} failed` : ''
+              })`
+          );
           if (onSuccess) onSuccess();
         } else {
           setError(res.data?.message || 'Failed to apply auto-speak settings');
         }
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Failed to update auto-speak settings');
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to update auto-speak settings'));
     } finally {
       setSubmitting(false);
     }
@@ -521,7 +527,7 @@ export const AutoSpeakModal: React.FC<AutoSpeakModalProps> = ({
                 </div>
               </div>
               <div style={{ maxHeight: '160px', overflowY: 'auto' }}>
-                {results.items.map((it) => (
+                {results.results.map((it) => (
                   <div
                     key={it.screenId}
                     style={{

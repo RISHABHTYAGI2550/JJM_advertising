@@ -19,6 +19,7 @@ import { PublicDisplayView } from './pages/PublicDisplayView';
 import { PairScreenModal } from './components/PairScreenModal';
 import { ScreenDetailModal } from './components/ScreenDetailModal';
 import { OneClickGlobalModal } from './components/OneClickGlobalModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { PermissionProvider, usePermissions } from './context/PermissionContext';
 import {
   Screen,
@@ -217,11 +218,21 @@ export const App: React.FC = () => {
     return null;
   }, [handleLogout]);
 
+  const isValidAuthUserOverride = (candidate: unknown): candidate is AuthUser => {
+    if (!candidate || typeof candidate !== 'object') return false;
+    const rec = candidate as Record<string, unknown>;
+    return (
+      typeof rec.permissions === 'object' &&
+      rec.permissions !== null &&
+      'tabs' in (rec.permissions as Record<string, unknown>)
+    );
+  };
+
   // Independent, fault-isolated endpoint fetching (a single 403 never breaks other sections or logs out)
   const fetchData = useCallback(
     async (userOverride?: AuthUser | null) => {
-      const activeUser = userOverride ?? currentUser;
-      if (!activeUser) return;
+      const activeUser = isValidAuthUserOverride(userOverride) ? userOverride : currentUser;
+      if (!activeUser?.permissions?.tabs) return;
 
       const sa = activeUser.isSuperAdmin;
       const t = activeUser.permissions.tabs;
@@ -320,6 +331,10 @@ export const App: React.FC = () => {
 
   const fetchDataRef = useRef(fetchData);
   fetchDataRef.current = fetchData;
+
+  const handleRefreshAll = useCallback(() => {
+    void fetchDataRef.current();
+  }, []);
 
   // Global 401 & 403 listeners, live socket permission updates, and window focus re-validation
   useEffect(() => {
@@ -576,7 +591,7 @@ export const App: React.FC = () => {
         permissionRegistry={permissionRegistry}
         permissionTemplates={permissionTemplates}
         setUsersUnsavedChanges={setUsersUnsavedChanges}
-        onRefresh={fetchData}
+        onRefresh={handleRefreshAll}
       />
     </PermissionProvider>
   );
@@ -787,6 +802,11 @@ const AdminShell: React.FC<AdminShellProps> = ({
         )}
 
         <main style={{ flex: 1, overflowY: 'auto' }}>
+          <ErrorBoundary
+            resetKey={`${activeTab}:${route.subTab || ''}:${route.userId || ''}`}
+            scopeLabel={getPageTitle()}
+            onRetry={onRefresh}
+          >
           {activeTab === 'dashboard' && canAccessPage('dashboard') && (
             <Dashboard
               screens={screens}
@@ -926,34 +946,56 @@ const AdminShell: React.FC<AdminShellProps> = ({
               campaigns={campaigns}
             />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 
       {/* Modals */}
-      <PairScreenModal
-        isOpen={isPairModalOpen}
+      <ErrorBoundary
+        isModal
+        resetKey={`pair-${String(isPairModalOpen)}`}
+        scopeLabel="Pair New TV"
         onClose={() => setIsPairModalOpen(false)}
-        departments={visibleDepartments}
-        onScreenPaired={onRefresh}
-      />
+      >
+        <PairScreenModal
+          isOpen={isPairModalOpen}
+          onClose={() => setIsPairModalOpen(false)}
+          departments={visibleDepartments}
+          onScreenPaired={onRefresh}
+        />
+      </ErrorBoundary>
 
-      <ScreenDetailModal
-        key={selectedScreen?.id || 'empty-screen'}
-        screen={selectedScreen}
-        departments={visibleDepartments}
-        campaigns={campaigns}
-        currentUser={currentUser}
-        isOpen={!!selectedScreen}
+      <ErrorBoundary
+        isModal
+        resetKey={`screen-detail-${selectedScreen?.id || 'none'}`}
+        scopeLabel="Screen Detail"
         onClose={() => setSelectedScreen(null)}
-        onRefreshList={onRefresh}
-      />
+      >
+        <ScreenDetailModal
+          key={selectedScreen?.id || 'empty-screen'}
+          screen={selectedScreen}
+          departments={visibleDepartments}
+          campaigns={campaigns}
+          currentUser={currentUser}
+          isOpen={!!selectedScreen}
+          onClose={() => setSelectedScreen(null)}
+          onRefreshList={onRefresh}
+        />
+      </ErrorBoundary>
 
-      <OneClickGlobalModal
-        isOpen={isGlobalModalOpen}
+      <ErrorBoundary
+        isModal
+        resetKey={`global-ad-${String(isGlobalModalOpen)}`}
+        scopeLabel="1-Click Broadcast"
         onClose={() => setIsGlobalModalOpen(false)}
-        mediaList={visibleMedia}
-        onBroadcastSuccess={onRefresh}
-      />
+      >
+        <OneClickGlobalModal
+          isOpen={isGlobalModalOpen}
+          onClose={() => setIsGlobalModalOpen(false)}
+          mediaList={visibleMedia}
+          onBroadcastSuccess={onRefresh}
+        />
+      </ErrorBoundary>
     </div>
   );
 };

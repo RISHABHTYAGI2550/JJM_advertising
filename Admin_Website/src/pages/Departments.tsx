@@ -27,6 +27,7 @@ import { BulkSoundModal } from '../components/BulkSoundModal';
 import { NoticeSpeechModal } from '../components/NoticeSpeechModal';
 import { AnnouncementModal } from '../components/AnnouncementModal';
 import { AutoSpeakModal } from '../components/AutoSpeakModal';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   DEFAULT_LEAVE_MESSAGE,
   DEFAULT_LEAVE_TITLE,
@@ -806,6 +807,12 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
       )}
 
       {/* Department Detail Modal / Drawer */}
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-detail-${selectedDeptDetail?.id || 'none'}`}
+        scopeLabel="Department Detail"
+        onClose={() => setSelectedDeptDetail(null)}
+      >
       {selectedDeptDetail && (
         <div className="modal-overlay" onClick={() => setSelectedDeptDetail(null)}>
           <div
@@ -1070,8 +1077,18 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* Shared Add / Edit Department Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-form-${editingDept?.id || (showAddModal ? 'new' : 'none')}`}
+        scopeLabel="Department Form"
+        onClose={() => {
+          setShowAddModal(false);
+          setEditingDept(null);
+        }}
+      >
       <DepartmentFormModal
         isOpen={showAddModal || editingDept !== null}
         editingDept={editingDept}
@@ -1088,8 +1105,18 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
         }}
         onNavigateToManageFloors={onNavigateToManageFloors}
       />
+      </ErrorBoundary>
 
       {/* Doctor Leave Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-leave-${leaveDept?.id || 'none'}`}
+        scopeLabel="Doctor Leave"
+        onClose={() => {
+          setLeaveDept(null);
+          setLeaveError(null);
+        }}
+      >
       {leaveDept && (
         <div
           className="modal-overlay"
@@ -1354,7 +1381,14 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-sound-${soundDept?.id || 'none'}`}
+        scopeLabel="Department Sound Control"
+        onClose={() => setSoundDept(null)}
+      >
       {soundDept && (
         <BulkSoundModal
           key={`sound-${soundDept.id}`}
@@ -1367,7 +1401,14 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-notice-speech-${noticeSpeechDept?.id || 'none'}`}
+        scopeLabel="Doctor Notice Speech"
+        onClose={() => setNoticeSpeechDept(null)}
+      >
       {noticeSpeechDept && (
         <NoticeSpeechModal
           key={`notice-${noticeSpeechDept.id}`}
@@ -1379,7 +1420,14 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-announce-${announcementDept?.id || 'none'}`}
+        scopeLabel="Department Announcement"
+        onClose={() => setAnnouncementDept(null)}
+      >
       {announcementDept && (
         <AnnouncementModal
           key={`announce-${announcementDept.id}`}
@@ -1392,7 +1440,14 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`dept-autospeak-${autoSpeakDept?.id || 'none'}`}
+        scopeLabel="Department Auto-Speak"
+        onClose={() => setAutoSpeakDept(null)}
+      >
       {autoSpeakDept && (
         <AutoSpeakModal
           key={`autospeak-${autoSpeakDept.id}`}
@@ -1405,6 +1460,7 @@ export const DepartmentsPage: React.FC<DepartmentsPageProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
     </div>
   );
 };

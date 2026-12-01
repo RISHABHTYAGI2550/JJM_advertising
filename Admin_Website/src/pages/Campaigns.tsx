@@ -23,6 +23,7 @@ import { AuthUser, Campaign, MediaItem, Department, Screen, Playlist } from '../
 import { api, getBackendBaseUrl } from '../services/api';
 import { CampaignTabId } from '../utils/adminRoutes';
 import { usePermissions } from '../context/PermissionContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface CampaignsPageProps {
   campaigns: Campaign[];
@@ -591,6 +592,15 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       )}
 
       {/* Create / Edit Campaign Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`campaign-modal-${editingCampaign?.id || (showCreateModal ? 'new' : 'none')}`}
+        scopeLabel={editingCampaign ? 'Edit Campaign' : 'Create Campaign'}
+        onClose={() => {
+          setShowCreateModal(false);
+          setEditingCampaign(null);
+        }}
+      >
       {(showCreateModal || editingCampaign) && (
         <div className="modal-overlay" onClick={() => { setShowCreateModal(false); setEditingCampaign(null); }}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '560px' }}>
@@ -967,6 +977,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </div>
   );
 };

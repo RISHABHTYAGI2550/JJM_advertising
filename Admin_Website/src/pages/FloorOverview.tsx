@@ -29,6 +29,7 @@ import { usePermissions } from '../context/PermissionContext';
 import { BulkSoundModal } from '../components/BulkSoundModal';
 import { AnnouncementModal } from '../components/AnnouncementModal';
 import { AutoSpeakModal } from '../components/AutoSpeakModal';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface FloorOverviewProps {
   screens: Screen[];
@@ -1269,6 +1270,14 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
       )}
 
       {/* Delete Floor Confirmation / Reassignment Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`delete-floor-${deletingFloor?.id || 'none'}`}
+        scopeLabel="Delete Floor"
+        onClose={() => {
+          if (!deletingBusy) setDeletingFloor(null);
+        }}
+      >
       {deletingFloor && (
         <div
           className="modal-overlay"
@@ -1435,8 +1444,15 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* Reused Edit Department Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`floor-dept-form-${editingDeptModal?.id || 'none'}`}
+        scopeLabel="Edit Department"
+        onClose={() => setEditingDeptModal(null)}
+      >
       <DepartmentFormModal
         isOpen={editingDeptModal !== null}
         editingDept={editingDeptModal}
@@ -1445,7 +1461,14 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
         onSaved={() => onRefresh()}
         onNavigateToManageFloors={() => setActiveTab('floors')}
       />
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`floor-sound-${soundFloor?.key || 'none'}`}
+        scopeLabel="Floor Sound Control"
+        onClose={() => setSoundFloor(null)}
+      >
       {soundFloor && (
         <BulkSoundModal
           key={`floor-sound-${soundFloor.key}`}
@@ -1462,7 +1485,14 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`floor-announce-${announcementFloor?.key || 'none'}`}
+        scopeLabel="Floor Announcement"
+        onClose={() => setAnnouncementFloor(null)}
+      >
       {announcementFloor && (
         <AnnouncementModal
           key={`floor-announce-${announcementFloor.key}`}
@@ -1476,7 +1506,14 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`floor-autospeak-${autoSpeakFloor?.key || 'none'}`}
+        scopeLabel="Floor Auto-Speak"
+        onClose={() => setAutoSpeakFloor(null)}
+      >
       {autoSpeakFloor && (
         <AutoSpeakModal
           key={`floor-autospeak-${autoSpeakFloor.key}`}
@@ -1490,6 +1527,7 @@ export const FloorOverview: React.FC<FloorOverviewProps> = ({
           onSuccess={() => onRefresh()}
         />
       )}
+      </ErrorBoundary>
     </div>
   );
 };

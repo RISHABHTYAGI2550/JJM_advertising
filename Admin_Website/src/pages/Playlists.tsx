@@ -18,6 +18,7 @@ import {
 import { AuthUser, Playlist, PlaylistItem, MediaItem } from '../types';
 import { api } from '../services/api';
 import { usePermissions } from '../context/PermissionContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface PlaylistsPageProps {
   playlists: Playlist[];
@@ -389,6 +390,15 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
       )}
 
       {/* Add / Edit Playlist Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`playlist-modal-${editingPlaylist?.id || (showAddModal ? 'new' : 'none')}`}
+        scopeLabel={editingPlaylist ? 'Edit Playlist' : 'Create Playlist'}
+        onClose={() => {
+          setShowAddModal(false);
+          setEditingPlaylist(null);
+        }}
+      >
       {(showAddModal || editingPlaylist) && (
         <div className="modal-overlay" onClick={() => { setShowAddModal(false); setEditingPlaylist(null); }}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px' }}>
@@ -562,6 +572,7 @@ export const PlaylistsPage: React.FC<PlaylistsPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </div>
   );
 };

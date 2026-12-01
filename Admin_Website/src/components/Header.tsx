@@ -3,6 +3,7 @@ import { Plus, Megaphone, Menu, KeyRound, Eye, EyeOff, LogOut, X, Shield, User }
 import { AuthUser } from '../types';
 import { Can, usePermissions } from '../context/PermissionContext';
 import { api } from '../services/api';
+import { ErrorBoundary } from './ErrorBoundary';
 
 interface HeaderProps {
   title: string;
@@ -255,6 +256,12 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </header>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`change-pwd-${String(showPwdModal)}`}
+        scopeLabel="Change Password"
+        onClose={() => setShowPwdModal(false)}
+      >
       {showPwdModal && (
         <div className="modal-overlay" onClick={() => setShowPwdModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '420px' }}>
@@ -363,6 +370,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </>
   );
 };

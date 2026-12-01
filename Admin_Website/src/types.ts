@@ -524,3 +524,55 @@ export interface AuthUser {
   canChangeOwnPassword: boolean;
   permissions: UserPermissions;
 }
+
+export type PerTvDispatchStatus = 'applied' | 'pending-offline' | 'failed';
+
+export interface PerTvDispatchItem {
+  screenId: string;
+  screenName: string;
+  status: PerTvDispatchStatus;
+  message?: string;
+  voiceWarning?: string;
+}
+
+export interface DispatchSummary {
+  total: number;
+  applied: number;
+  pendingOffline: number;
+  failed: number;
+  mutedCount?: number;
+}
+
+export interface BulkDispatchResult {
+  summary: DispatchSummary;
+  results: PerTvDispatchItem[];
+  warning?: string;
+}
+
+export interface BulkDispatchApiResponse {
+  success?: boolean;
+  message?: string;
+  warning?: string;
+  stoppedCount?: number;
+  summary?: Partial<DispatchSummary>;
+  results?:
+    | PerTvDispatchItem[]
+    | {
+        summary?: Partial<DispatchSummary>;
+        items?: PerTvDispatchItem[];
+        results?: PerTvDispatchItem[];
+      };
+}
+
+export interface DepartmentNoticeSpeechResponse {
+  success?: boolean;
+  message?: string;
+  departmentId?: string;
+  status: DoctorScheduleStatus;
+  speechTextHindi: string;
+  speechTextEnglish: string;
+  autoSpeechTextHindi: string;
+  autoSpeechTextEnglish: string;
+  isCustom: boolean;
+}
+

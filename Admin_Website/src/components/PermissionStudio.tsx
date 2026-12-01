@@ -25,6 +25,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { api, getBackendBaseUrl } from '../services/api';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   Campaign,
   Department,
@@ -1486,6 +1487,12 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
       )}
 
       {/* Empty Data Access Warning Confirmation Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`scope-warn-${String(Boolean(emptyScopeWarningModal))}`}
+        scopeLabel="Data Access Warning"
+        onClose={() => setEmptyScopeWarningModal(null)}
+      >
       {emptyScopeWarningModal && (
         <div
           className="modal-overlay"
@@ -1550,6 +1557,7 @@ export const PermissionStudio: React.FC<PermissionStudioProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </div>
   );
 };

@@ -16,6 +16,7 @@ import {
 import { AuthUser, MediaItem } from '../types';
 import { api, getBackendBaseUrl } from '../services/api';
 import { usePermissions } from '../context/PermissionContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface MediaLibraryPageProps {
   media: MediaItem[];
@@ -363,6 +364,12 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
       )}
 
       {/* Drag & Drop Upload Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`media-upload-${String(showUploadModal)}`}
+        scopeLabel="Upload Media Asset"
+        onClose={() => setShowUploadModal(false)}
+      >
       {showUploadModal && (
         <div className="modal-overlay" onClick={() => setShowUploadModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
@@ -496,8 +503,15 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
       {/* Asset Preview Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`media-preview-${previewItem?.id || 'none'}`}
+        scopeLabel="Media Preview"
+        onClose={() => setPreviewItem(null)}
+      >
       {previewItem && (
         <div className="modal-overlay" onClick={() => setPreviewItem(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '720px' }}>
@@ -542,6 +556,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
     </div>
   );
 };

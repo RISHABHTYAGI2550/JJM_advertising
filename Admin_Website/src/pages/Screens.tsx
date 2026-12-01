@@ -32,6 +32,7 @@ import { ScreenSoundControl } from '../components/ScreenSoundControl';
 import { BulkSoundModal } from '../components/BulkSoundModal';
 import { AnnouncementModal } from '../components/AnnouncementModal';
 import { AutoSpeakModal } from '../components/AutoSpeakModal';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface ScreensPageProps {
   screens: Screen[];
@@ -1004,6 +1005,12 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
       )}
 
       {/* Edit Screen Modal */}
+      <ErrorBoundary
+        isModal
+        resetKey={`edit-screen-${editingScreen?.id || 'none'}`}
+        scopeLabel="Edit TV Screen Settings"
+        onClose={() => setEditingScreen(null)}
+      >
       {editingScreen && (
         <div className="modal-overlay" onClick={() => setEditingScreen(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
@@ -1141,7 +1148,14 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           </div>
         </div>
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`screens-bulk-sound-${String(showBulkSoundModal)}`}
+        scopeLabel="All TVs Sound Control"
+        onClose={() => setShowBulkSoundModal(false)}
+      >
       {showBulkSoundModal && (
         <BulkSoundModal
           isOpen={showBulkSoundModal}
@@ -1151,7 +1165,14 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           onSuccess={() => onRefreshScreens()}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`screens-announce-${announcementTarget?.type || 'none'}-${announcementTarget?.id || 'all'}`}
+        scopeLabel="Make Remote Announcement"
+        onClose={() => setAnnouncementTarget(null)}
+      >
       {announcementTarget && (
         <AnnouncementModal
           isOpen={!!announcementTarget}
@@ -1165,7 +1186,14 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           }}
         />
       )}
+      </ErrorBoundary>
 
+      <ErrorBoundary
+        isModal
+        resetKey={`screens-autospeak-${autoSpeakTarget?.type || 'none'}-${autoSpeakTarget?.id || 'all'}`}
+        scopeLabel="TV Auto-Speak Settings"
+        onClose={() => setAutoSpeakTarget(null)}
+      >
       {autoSpeakTarget && (
         <AutoSpeakModal
           isOpen={!!autoSpeakTarget}
@@ -1180,6 +1208,7 @@ export const ScreensPage: React.FC<ScreensPageProps> = ({
           onSuccess={() => onRefreshScreens()}
         />
       )}
+      </ErrorBoundary>
     </div>
   );
 };

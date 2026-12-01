@@ -878,7 +878,7 @@ router.post(
       return res.status(404).json({ success: false, message: 'Department not found' });
     }
 
-    const { language, repeatCount } = req.body || {};
+    const { language, repeatCount, textHindi: bodyTextHindi, textEnglish: bodyTextEnglish } = req.body || {};
     const lang: 'hi' | 'en' | 'both' = ['hi', 'en', 'both'].includes(language) ? language : 'both';
     const rep = Math.min(5, Math.max(1, Number(repeatCount) || 1));
 
@@ -894,8 +894,10 @@ router.post(
       nextVisit: evaluation.next,
     });
 
-    const textHindi = (department.customSpeechTextHindi || '').trim() || autoSpeech.hindi;
-    const textEnglish = (department.customSpeechTextEnglish || '').trim() || autoSpeech.english;
+    const overrideHi = typeof bodyTextHindi === 'string' ? cleanSpeechText(bodyTextHindi, 500) : '';
+    const overrideEn = typeof bodyTextEnglish === 'string' ? cleanSpeechText(bodyTextEnglish, 500) : '';
+    const textHindi = overrideHi || (department.customSpeechTextHindi || '').trim() || autoSpeech.hindi;
+    const textEnglish = overrideEn || (department.customSpeechTextEnglish || '').trim() || autoSpeech.english;
 
     if (!textHindi && !textEnglish) {
       return res.status(400).json({ success: false, message: 'Doctor is currently available. No notice speech to broadcast.' });
