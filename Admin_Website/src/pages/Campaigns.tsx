@@ -143,16 +143,11 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
     setSingleMediaMode('fullscreen');
     setSelectedMediaId(visibleMedia[0]?.id || '');
     setSelectedPlaylistId(visiblePlaylists[0]?.id || '');
-    const initialScope: 'all' | 'department' | 'screen' = canTargetAll
-      ? 'all'
-      : canTargetDepts
-      ? 'department'
-      : 'screen';
-    setTargetScope(initialScope);
+    setTargetScope(canTargetAll ? 'all' : canTargetDepts ? 'department' : 'screen');
     setTargetIds(
-      initialScope === 'all'
-        ? ['all']
-        : initialScope === 'department'
+      canTargetAll
+        ? []
+        : canTargetDepts
         ? (visibleDepartments[0]?.id ? [visibleDepartments[0].id] : [])
         : (visibleScreens[0]?.id ? [visibleScreens[0].id] : [])
     );
@@ -180,20 +175,8 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
           : 'alternating'
       );
     }
-    const editScope: 'all' | 'department' | 'screen' =
-      c.type === 'global' ? 'all' : c.type === 'screen' ? 'screen' : 'department';
-    setTargetScope(editScope);
-    if (editScope === 'all') {
-      setTargetIds(['all']);
-    } else if (editScope === 'department') {
-      const deptIdSet = new Set(visibleDepartments.map((d) => d.id));
-      const cleanDeptIds = (c.targetIds || []).filter((id) => id && id.toLowerCase() !== 'all' && (deptIdSet.size === 0 || deptIdSet.has(id)));
-      setTargetIds(cleanDeptIds);
-    } else {
-      const screenIdSet = new Set(visibleScreens.map((s) => s.id));
-      const cleanScreenIds = (c.targetIds || []).filter((id) => id && id.toLowerCase() !== 'all' && (screenIdSet.size === 0 || screenIdSet.has(id)));
-      setTargetIds(cleanScreenIds);
-    }
+    setTargetScope(c.type === 'global' ? 'all' : c.type === 'screen' ? 'screen' : 'department');
+    setTargetIds(c.targetIds && c.targetIds[0] !== 'all' ? c.targetIds : []);
     setPriority(c.priority || 70);
     setDuration(c.displayDurationSeconds || 15);
     setIntervalMinutes(c.intervalMinutes || 5);
@@ -218,24 +201,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       }
 
       const selectedMedia = visibleMedia.find((m) => m.id === selectedMediaId) || visibleMedia[0];
-      let finalTargetIds: string[] = ['all'];
-      if (targetScope === 'department') {
-        const deptSet = new Set(visibleDepartments.map((d) => d.id));
-        finalTargetIds = Array.from(new Set(targetIds.filter((id) => deptSet.has(id))));
-        if (finalTargetIds.length === 0) {
-          alert('Please select at least one department.');
-          setIsSubmitting(false);
-          return;
-        }
-      } else if (targetScope === 'screen') {
-        const screenSet = new Set(visibleScreens.map((s) => s.id));
-        finalTargetIds = Array.from(new Set(targetIds.filter((id) => screenSet.has(id))));
-        if (finalTargetIds.length === 0) {
-          alert('Please select at least one screen.');
-          setIsSubmitting(false);
-          return;
-        }
-      }
+      const finalTargetIds = targetScope === 'all' ? ['all'] : targetIds;
       const isVideo = selectedMedia?.type === 'video';
 
       let resolvedContentType = 'single_image_only';
@@ -268,15 +234,9 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
             ? canTargetDepts
             : canTargetScreens;
         if (targetPermitted) {
-          const prevTargetsNorm = [...new Set((editingCampaign.targetIds || []).filter(Boolean))].sort();
-          const nextTargetsNorm = [...finalTargetIds].sort();
-          const targetsChanged =
-            nextType !== editingCampaign.type ||
-            JSON.stringify(prevTargetsNorm) !== JSON.stringify(nextTargetsNorm);
-          if (targetsChanged) {
-            payload.type = nextType;
-            payload.targetIds = finalTargetIds;
-          }
+          if (nextType !== editingCampaign.type) payload.type = nextType;
+          const prevTargets = JSON.stringify(editingCampaign.targetIds || []);
+          if (JSON.stringify(finalTargetIds) !== prevTargets) payload.targetIds = finalTargetIds;
         }
         if (canSchedulePriority) {
           if (Number(priority) !== Number(editingCampaign.priority || 70)) payload.priority = Number(priority);
@@ -312,7 +272,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
       }
       onRefresh();
     } catch (err: any) {
-      alert(`Error saving campaign: ${err?.response?.data?.message || err.message}`);
+      alert(`Error saving campaign: ${err.message}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -337,8 +297,6 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
         contentType: c.contentType,
         mediaId: c.mediaId,
         mediaUrl: c.mediaUrl,
-        playlistId: c.playlistId,
-        videoMuted: c.videoMuted,
         targetIds: c.targetIds,
         priority: c.priority,
         displayDurationSeconds: c.displayDurationSeconds,
@@ -536,24 +494,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                         {playlistItem ? (
                           <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Playlist: {playlistItem.name} • </span>
                         ) : null}
-                        Target:{' '}
-                        {camp.type === 'global'
-                          ? 'All TVs'
-                          : camp.type === 'department'
-                          ? (() => {
-                              const names = (camp.targetIds || [])
-                                .filter((id) => id !== 'all')
-                                .map((id) => departments.find((d) => d.id === id)?.name || id);
-                              return `Dept: ${names.length > 0 ? names.join(', ') : 'None'}`;
-                            })()
-                          : camp.type === 'screen'
-                          ? (() => {
-                              const names = (camp.targetIds || [])
-                                .filter((id) => id !== 'all')
-                                .map((id) => screens.find((s) => s.id === id)?.name || id);
-                              return `Screen: ${names.length > 0 ? names.join(', ') : 'None'}`;
-                            })()
-                          : camp.type}
+                        Target: {camp.type === 'global' ? 'All TVs' : camp.type}
                       </div>
                     </div>
                   </div>
