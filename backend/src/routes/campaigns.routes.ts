@@ -45,6 +45,104 @@ const ALLOWED_CAMPAIGN_FIELDS = new Set([
   'status',
 ]);
 
+type NormalizedTargetsResult =
+  | { ok: true; type: 'global' | 'department' | 'screen' | 'emergency'; targetIds: string[] }
+  | { ok: false; message: string };
+
+function normalizeAndValidateCampaignTargets(
+  rawType: unknown,
+  rawTargetIds: unknown
+): NormalizedTargetsResult {
+  const effectiveType = typeof rawType === 'string' && rawType.trim() ? rawType.trim() : 'global';
+  if (
+    effectiveType !== 'global' &&
+    effectiveType !== 'department' &&
+    effectiveType !== 'screen' &&
+    effectiveType !== 'emergency'
+  ) {
+    return { ok: false, message: `Unsupported campaign target type: ${effectiveType}` };
+  }
+
+  if (effectiveType === 'global') {
+    return { ok: true, type: 'global', targetIds: ['all'] };
+  }
+
+  if (!Array.isArray(rawTargetIds)) {
+    return {
+      ok: false,
+      message:
+        effectiveType === 'department'
+          ? 'Please select at least one department.'
+          : effectiveType === 'screen'
+          ? 'Please select at least one screen.'
+          : 'Invalid campaign target list.',
+    };
+  }
+
+  const cleaned = [
+    ...new Set(
+      rawTargetIds
+        .map((t) => (typeof t === 'string' ? t.trim() : ''))
+        .filter(Boolean)
+    ),
+  ];
+
+  if (effectiveType === 'emergency' && cleaned.some((t) => t.toLowerCase() === 'all')) {
+    return { ok: true, type: 'emergency', targetIds: ['all'] };
+  }
+
+  if (cleaned.length === 0) {
+    return {
+      ok: false,
+      message:
+        effectiveType === 'department'
+          ? 'Please select at least one department.'
+          : effectiveType === 'screen'
+          ? 'Please select at least one screen.'
+          : 'Please select at least one target.',
+    };
+  }
+
+  if (cleaned.some((t) => t.toLowerCase() === 'all')) {
+    return {
+      ok: false,
+      message:
+        effectiveType === 'department'
+          ? 'Department campaign cannot target All TVs.'
+          : 'Single Screen campaign cannot target All TVs.',
+    };
+  }
+
+  for (const cleanTarget of cleaned) {
+    const matchedDept = departmentRepo.getById(cleanTarget);
+    const matchedScreen = screenRepo.getById(cleanTarget);
+
+    if (effectiveType === 'department') {
+      if (matchedScreen || cleanTarget.startsWith('SCR-')) {
+        return {
+          ok: false,
+          message: `Screen ID "${cleanTarget}" cannot be used for a Department-targeted campaign.`,
+        };
+      }
+      if (!matchedDept) {
+        return { ok: false, message: `Selected department "${cleanTarget}" does not exist.` };
+      }
+    } else if (effectiveType === 'screen') {
+      if (matchedDept || cleanTarget.startsWith('DEP-')) {
+        return {
+          ok: false,
+          message: `Department ID "${cleanTarget}" cannot be used for a Single Screen-targeted campaign.`,
+        };
+      }
+      if (!matchedScreen) {
+        return { ok: false, message: `Selected screen "${cleanTarget}" does not exist.` };
+      }
+    }
+  }
+
+  return { ok: true, type: effectiveType, targetIds: cleaned };
+}
+
 function validateCampaignTargets(
   actor: AuthPrincipal,
   type: string | undefined,
@@ -253,8 +351,13 @@ router.post(
     }
 
     const actor = req.authUser!;
+    const normalizedTargets = normalizeAndValidateCampaignTargets(type, targetIds);
+    if (!normalizedTargets.ok) {
+      return res.status(400).json({ success: false, message: normalizedTargets.message });
+    }
+
     if (!actor.isSuperAdmin) {
-      const targetErr = validateCampaignTargets(actor, type, targetIds);
+      const targetErr = validateCampaignTargets(actor, normalizedTargets.type, normalizedTargets.targetIds);
       if (targetErr) {
         return res.status(403).json({ success: false, message: targetErr });
       }
@@ -275,9 +378,9 @@ router.post(
     const campaign = campaignRepo.create({
       name,
       description: description || '',
-      type: type || 'global',
+      type: normalizedTargets.type,
       contentType: contentType || 'single_image',
-      targetIds: Array.isArray(targetIds) && targetIds.length > 0 ? targetIds : ['all'],
+      targetIds: normalizedTargets.targetIds,
       mediaId,
       mediaUrl,
       playlistId,
@@ -354,6 +457,41 @@ router.patch(
       return res.status(403).json({ success: false, message: 'This campaign is outside your permitted scope.' });
     }
 
+    const touchesTargets = body.type !== undefined || body.targetIds !== undefined;
+    let normalizedPatch: Record<string, any> = { ...body };
+    if (touchesTargets) {
+      const nextType = body.type !== undefined ? body.type : existing.type;
+      if (
+        body.type !== undefined &&
+        body.type !== existing.type &&
+        nextType !== 'global' &&
+        body.targetIds === undefined
+      ) {
+        return res.status(400).json({
+          success: false,
+          message:
+            nextType === 'department'
+              ? 'Please select at least one department when switching Target Scope.'
+              : 'Please select at least one screen when switching Target Scope.',
+        });
+      }
+      const nextTargetIds =
+        nextType === 'global'
+          ? ['all']
+          : body.targetIds !== undefined
+          ? body.targetIds
+          : existing.targetIds;
+      const normalizedTargets = normalizeAndValidateCampaignTargets(nextType, nextTargetIds);
+      if (!normalizedTargets.ok) {
+        return res.status(400).json({ success: false, message: normalizedTargets.message });
+      }
+      normalizedPatch = {
+        ...normalizedPatch,
+        type: normalizedTargets.type,
+        targetIds: normalizedTargets.targetIds,
+      };
+    }
+
     if (!actor.isSuperAdmin) {
       const allScreens = screenRepo.getAll();
       const sharedReason = findCampaignOutOfScopeReason(actor, existing, allScreens, true);
@@ -373,11 +511,11 @@ router.patch(
         if (!cAct.edit) {
           return res.status(403).json({ success: false, message: 'No permission to edit campaigns.' });
         }
-        if (body.targetIds !== undefined || (body.type !== undefined && body.type !== existing.type)) {
+        if (touchesTargets) {
           const targetErr = validateCampaignTargets(
             actor,
-            body.type ?? existing.type,
-            body.targetIds ?? existing.targetIds
+            normalizedPatch.type ?? existing.type,
+            normalizedPatch.targetIds ?? existing.targetIds
           );
           if (targetErr) {
             return res.status(403).json({ success: false, message: targetErr });
@@ -404,7 +542,7 @@ router.patch(
       }
     }
 
-    const campaign = campaignRepo.update(req.params.id, body);
+    const campaign = campaignRepo.update(req.params.id, normalizedPatch);
     if (!campaign) {
       return res.status(404).json({ success: false, message: 'Campaign not found' });
     }

@@ -9,9 +9,11 @@ import { NoticeSpeechModal } from '../components/NoticeSpeechModal';
 import { BulkSoundModal } from '../components/BulkSoundModal';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { LiveFeeds } from '../pages/LiveFeeds';
+import { CampaignsPage } from '../pages/Campaigns';
+import { Dashboard } from '../pages/Dashboard';
 import { PermissionProvider } from '../context/PermissionContext';
 import { parseBulkDispatchResult, parseNoticeSpeechResponse } from '../utils/dispatchResults';
-import { AuthUser, Department, Screen, UserPermissions } from '../types';
+import { AuthUser, Campaign, Department, MediaItem, Screen, UserPermissions } from '../types';
 
 function makeFullPerms(): UserPermissions {
   return {
@@ -632,5 +634,197 @@ describe('LiveFeeds Refresh & ErrorBoundary', () => {
     await user.click(screen.getByText('Close'));
     expect(onClose).toHaveBeenCalledTimes(1);
     consoleErr.mockRestore();
+  });
+});
+
+describe('Campaign Target Scope Isolation (Create, Edit, Dashboard)', () => {
+  const depts: Department[] = [
+    {
+      id: '58862b78-5b9f-4dd0-a3f0-e112982ff576',
+      name: 'Pediatrics',
+      code: 'DOC038',
+      floor: 'Ground Floor',
+      doctorName: 'Dr. Ped',
+      description: '',
+      defaultQueueUrl: 'https://hms.jjmhospitalkashipur.com/qd/DOC038',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: '69f7df4d-1178-44a0-85d9-e788bc3eae2b',
+      name: 'Cardiology',
+      code: 'DOC040',
+      floor: 'First Floor',
+      doctorName: 'Dr. Cardio',
+      description: '',
+      defaultQueueUrl: 'https://hms.jjmhospitalkashipur.com/qd/DOC040',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const screensList: Screen[] = [
+    {
+      ...sampleScreens[0],
+      id: 'SCR-PED-1',
+      name: 'Pediatrics TV',
+      code: 'SCR-PED-1',
+      departmentId: depts[0].id,
+      location: 'Ground Floor',
+    },
+    {
+      ...sampleScreens[0],
+      id: 'SCR-CARD-1',
+      name: 'Cardiology TV',
+      code: 'SCR-CARD-1',
+      departmentId: depts[1].id,
+      location: 'First Floor',
+    },
+  ];
+
+  const mediaList: MediaItem[] = [
+    {
+      id: 'MED-1',
+      title: 'Cardio Camp Banner',
+      type: 'image',
+      url: '/uploads/media/banner.jpg',
+      fileSize: 1000,
+      duration: 15,
+      tags: [],
+      category: 'General',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  it('CampaignsPage creates and edits Single Screen / Department targets without leaking All TVs', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } });
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({ data: { success: true } });
+
+    const existingGlobalCamp: Campaign = {
+      id: 'CAMP-1',
+      name: 'Global Ad',
+      description: '',
+      type: 'global',
+      contentType: 'single_image_only',
+      targetIds: ['all'],
+      mediaId: 'MED-1',
+      mediaUrl: '/uploads/media/banner.jpg',
+      priority: 70,
+      intervalMinutes: 5,
+      displayDurationSeconds: 15,
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <CampaignsPage
+          campaigns={[existingGlobalCamp]}
+          media={mediaList}
+          departments={depts}
+          screens={screensList}
+          onOpenGlobalModal={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    // 1. Edit existing All TVs campaign -> change to Single Screen (Cardiology TV)
+    await user.click(screen.getByTitle('Edit Campaign'));
+    await user.click(screen.getByRole('button', { name: 'Single Screen' }));
+
+    const pedCheckbox = screen.getByLabelText(/Pediatrics TV/i) as HTMLInputElement;
+    const cardCheckbox = screen.getByLabelText(/Cardiology TV/i) as HTMLInputElement;
+    if (pedCheckbox.checked) await user.click(pedCheckbox);
+    if (!cardCheckbox.checked) await user.click(cardCheckbox);
+
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        '/campaigns/CAMP-1',
+        expect.objectContaining({
+          type: 'screen',
+          targetIds: ['SCR-CARD-1'],
+        })
+      );
+    });
+
+    // 2. Create Department campaign (Cardiology)
+    await user.click(screen.getByRole('button', { name: /Create Campaign/i }));
+    await user.type(screen.getByPlaceholderText(/Free Cardiology Checkup Camp/i), 'Dept Ad');
+    await user.click(screen.getByRole('button', { name: 'Department' }));
+
+    const pedDeptChk = screen.getByLabelText(/Pediatrics \(DOC038\)/i) as HTMLInputElement;
+    const cardDeptChk = screen.getByLabelText(/Cardiology \(DOC040\)/i) as HTMLInputElement;
+    if (pedDeptChk.checked) await user.click(pedDeptChk);
+    if (!cardDeptChk.checked) await user.click(cardDeptChk);
+
+    await user.click(screen.getByRole('button', { name: 'Publish Campaign' }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/campaigns',
+        expect.objectContaining({
+          type: 'department',
+          targetIds: [depts[1].id],
+        })
+      );
+    });
+  });
+
+  it('Dashboard switches Department -> Single Screen cleanly without leaking previous Department ID', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } });
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <Dashboard
+          screens={screensList}
+          departments={depts}
+          media={mediaList}
+          campaigns={[]}
+          currentUser={SA_USER}
+          onSelectScreen={vi.fn()}
+          onOpenPairModal={vi.fn()}
+          onOpenGlobalModal={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    // Pick Department -> select Cardiology, then switch to Single Screen -> must clear dept ID and target SCR-PED-1
+    await user.click(screen.getByRole('button', { name: 'Department' }));
+    const cardDeptChk = screen.getByLabelText(/Cardiology \(DOC040\)/i) as HTMLInputElement;
+    if (!cardDeptChk.checked) await user.click(cardDeptChk);
+
+    await user.click(screen.getByRole('button', { name: 'Single Screen' }));
+    await user.click(screen.getByRole('button', { name: /Create Broadcast/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/campaigns',
+        expect.objectContaining({
+          type: 'screen',
+          targetIds: ['SCR-PED-1'],
+        })
+      );
+    });
   });
 });
