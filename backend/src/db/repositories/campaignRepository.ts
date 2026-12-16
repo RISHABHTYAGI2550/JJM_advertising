@@ -39,18 +39,36 @@ export class CampaignRepository {
       if (c.startDate && todayDateStr < c.startDate) continue;
       if (c.endDate && todayDateStr > c.endDate) continue;
 
-      // 4. Target matching
+      // 4. Strict Target matching scoped by campaign type
       const targets = this.getTargets(c.id);
       let isTargeted = false;
 
-      if (c.type === 'global' || targets.some(t => t.targetType === 'ALL' || t.targetId === 'all')) {
-        isTargeted = true;
-      } else if (targets.some(t => (t.targetType === 'DEPARTMENT' || t.targetId.startsWith('DEP-')) && t.targetId === departmentId)) {
-        isTargeted = true;
-      } else if (targets.some(t => (t.targetType === 'SCREEN' || t.targetId.startsWith('SCR-')) && t.targetId === screenId)) {
-        isTargeted = true;
-      } else if (c.targetIds && (c.targetIds.includes('all') || c.targetIds.includes(screenId) || c.targetIds.includes(departmentId))) {
-        isTargeted = true;
+      if (c.type === 'global') {
+        isTargeted =
+          targets.length === 0 ||
+          targets.some((t) => t.targetType === 'ALL' || t.targetId.toLowerCase() === 'all');
+      } else if (c.type === 'department') {
+        isTargeted =
+          Boolean(departmentId) &&
+          targets.some(
+            (t) =>
+              t.targetId === departmentId &&
+              (t.targetType === 'DEPARTMENT' || t.targetId.startsWith('DEP-'))
+          );
+      } else if (c.type === 'screen') {
+        isTargeted =
+          Boolean(screenId) &&
+          targets.some(
+            (t) =>
+              t.targetId === screenId &&
+              (t.targetType === 'SCREEN' || t.targetId.startsWith('SCR-'))
+          );
+      } else {
+        // Legacy fallback for custom/emergency campaign types: never implicitly treat missing targets as 'all'
+        isTargeted =
+          targets.some((t) => t.targetType === 'ALL' || t.targetId.toLowerCase() === 'all') ||
+          (Boolean(departmentId) && targets.some((t) => t.targetType === 'DEPARTMENT' && t.targetId === departmentId)) ||
+          (Boolean(screenId) && targets.some((t) => t.targetType === 'SCREEN' && t.targetId === screenId));
       }
 
       if (isTargeted) {
@@ -71,8 +89,11 @@ export class CampaignRepository {
     }));
   }
 
-  private resolveTargetType(targetId: string): 'ALL' | 'DEPARTMENT' | 'SCREEN' {
-    if (!targetId || targetId === 'all') return 'ALL';
+  private resolveTargetType(targetId: string, expectedCampaignType?: Campaign['type']): 'ALL' | 'DEPARTMENT' | 'SCREEN' {
+    if (expectedCampaignType === 'global') return 'ALL';
+    if (expectedCampaignType === 'department') return 'DEPARTMENT';
+    if (expectedCampaignType === 'screen') return 'SCREEN';
+    if (!targetId || targetId.toLowerCase() === 'all') return 'ALL';
     if (targetId.startsWith('DEP-')) return 'DEPARTMENT';
     if (targetId.startsWith('SCR-')) return 'SCREEN';
     try {
@@ -81,7 +102,7 @@ export class CampaignRepository {
       const screen = sqlite.prepare('SELECT id FROM screens WHERE id = ?').get(targetId);
       if (screen) return 'SCREEN';
     } catch (_) {}
-    return 'ALL';
+    throw new Error(`Unrecognized campaign target ID: ${targetId}`);
   }
 
   public create(campaign: Omit<Campaign, 'id' | 'createdAt'> & { id?: string }): Campaign {
@@ -122,10 +143,17 @@ export class CampaignRepository {
         createdAt
       );
 
-      // Save target relationships
-      const targetIds = campaign.targetIds || ['all'];
+      // Save target relationships (only global campaigns default empty targets to ['all'])
+      const campaignType = campaign.type || 'global';
+      const rawTargetIds = Array.isArray(campaign.targetIds)
+        ? campaign.targetIds.map((t) => String(t).trim()).filter(Boolean)
+        : [];
+      const targetIds =
+        campaignType === 'global'
+          ? ['all']
+          : [...new Set(rawTargetIds.filter((t) => t.toLowerCase() !== 'all'))];
       for (const targetId of targetIds) {
-        const targetType = this.resolveTargetType(targetId);
+        const targetType = this.resolveTargetType(targetId, campaignType);
         sqlite.prepare(`
           INSERT INTO campaign_targets (id, campaign_id, target_type, target_id)
           VALUES (?, ?, ?, ?)
@@ -172,10 +200,20 @@ export class CampaignRepository {
         id
       );
 
-      if (updates.targetIds) {
+      if (updated.type === 'global' || updates.targetIds !== undefined) {
         sqlite.prepare('DELETE FROM campaign_targets WHERE campaign_id = ?').run(id);
-        for (const targetId of updates.targetIds) {
-          const targetType = this.resolveTargetType(targetId);
+        const rawTargetIds =
+          updated.type === 'global'
+            ? ['all']
+            : Array.isArray(updates.targetIds ?? current.targetIds)
+            ? (updates.targetIds ?? current.targetIds).map((t) => String(t).trim()).filter(Boolean)
+            : [];
+        const finalTargets =
+          updated.type === 'global'
+            ? ['all']
+            : [...new Set(rawTargetIds.filter((t) => t.toLowerCase() !== 'all'))];
+        for (const targetId of finalTargets) {
+          const targetType = this.resolveTargetType(targetId, updated.type);
           sqlite.prepare(`
             INSERT INTO campaign_targets (id, campaign_id, target_type, target_id)
             VALUES (?, ?, ?, ?)
@@ -200,7 +238,12 @@ export class CampaignRepository {
     } catch (_) {}
 
     const targets = this.getTargets(r.id);
-    const targetIds = targets.length > 0 ? targets.map(t => t.targetId) : ['all'];
+    const targetIds =
+      targets.length > 0
+        ? targets.map(t => t.targetId)
+        : r.type === 'global'
+        ? ['all']
+        : [];
 
     return {
       id: r.id,

@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, Tv, CheckCircle2, AlertCircle } from 'lucide-react';
-import { Department } from '../types';
+import { Department, Floor } from '../types';
 import { api } from '../services/api';
 import { usePermissions } from '../context/PermissionContext';
 import { hasQueueUrlMismatch } from '../utils/visitingHours';
+import { buildFloorLocationOptions, resolveDepartmentFloorLocation } from '../utils/floorOptions';
 
 interface PairScreenModalProps {
   isOpen: boolean;
   onClose: () => void;
   departments: Department[];
+  floors?: Floor[];
   onScreenPaired: () => void;
 }
 
@@ -16,16 +18,23 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
   isOpen,
   onClose,
   departments,
+  floors = [],
   onScreenPaired,
 }) => {
   const { canAny, filterAllowedDepartments } = usePermissions();
   const allowedDepts = filterAllowedDepartments(departments);
   const canPair = canAny(['screens.pair', 'header.pairNew', 'dashboard.pairNew']);
+  const floorOptions = useMemo(
+    () => buildFloorLocationOptions(floors, allowedDepts),
+    [floors, allowedDepts]
+  );
 
   const [pairingCode, setPairingCode] = useState('');
   const [screenName, setScreenName] = useState('');
   const [departmentId, setDepartmentId] = useState(allowedDepts[0]?.id || '');
-  const [location, setLocation] = useState('');
+  const [location, setLocation] = useState(() =>
+    resolveDepartmentFloorLocation(allowedDepts[0], buildFloorLocationOptions(floors, allowedDepts))
+  );
   const [queueUrl, setQueueUrl] = useState(allowedDepts[0]?.defaultQueueUrl || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,8 +49,17 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
       const first = allowedDepts[0];
       setDepartmentId(first?.id || '');
       setQueueUrl(first?.defaultQueueUrl || '');
+      setLocation(resolveDepartmentFloorLocation(first, floorOptions));
     }
-  }, [isOpen, canPair, allowedDepts, departmentId, onClose]);
+  }, [isOpen, canPair, allowedDepts, departmentId, floorOptions, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (floorOptions.length > 0 && (!location || location === 'Unassigned' || !floorOptions.includes(location))) {
+      const activeDept = allowedDepts.find((d) => d.id === departmentId);
+      setLocation(resolveDepartmentFloorLocation(activeDept, floorOptions));
+    }
+  }, [isOpen, floorOptions, location, allowedDepts, departmentId]);
 
   if (!isOpen || !canPair) return null;
 
@@ -180,6 +198,9 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
                   if (dept && dept.defaultQueueUrl) {
                     setQueueUrl(dept.defaultQueueUrl);
                   }
+                  if (dept) {
+                    setLocation(resolveDepartmentFloorLocation(dept, floorOptions));
+                  }
                 }}
                 required
               >
@@ -191,17 +212,25 @@ export const PairScreenModal: React.FC<PairScreenModalProps> = ({
               </select>
             </div>
 
-            {/* Location */}
+            {/* Location (Floors Dropdown) */}
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Location / Consultation Room</label>
-              <input
-                type="text"
-                className="form-input"
+              <label className="form-label">Location (Floor)</label>
+              <select
+                className="form-select"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder="e.g. 1st Floor, OPD Ward Room 5"
                 required
-              />
+              >
+                {floorOptions.length === 0 ? (
+                  <option value="Unassigned">Unassigned (Create floors in Floor Overview)</option>
+                ) : (
+                  floorOptions.map((flName) => (
+                    <option key={flName} value={flName}>
+                      {flName}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
 
             {/* Doctor Queue URL */}

@@ -91,8 +91,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
     : canTargetDept
     ? 'department'
     : 'screen';
+  const getInitialTargetsForMode = (mode: 'all' | 'department' | 'screen'): string[] => {
+    if (mode === 'department') return allowedDepts[0]?.id ? [allowedDepts[0].id] : [];
+    if (mode === 'screen') return allowedScreens[0]?.id ? [allowedScreens[0].id] : [];
+    return [];
+  };
   const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'department' | 'screen'>(defaultTarget);
-  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>(() => getInitialTargetsForMode(defaultTarget));
   const [broadcastTitle, setBroadcastTitle] = useState('Hospital General Awareness Broadcast');
   const [broadcastMediaId, setBroadcastMediaId] = useState(allowedMedia[0]?.id || '');
   const [broadcastDuration, setBroadcastDuration] = useState(30);
@@ -106,7 +111,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
       (broadcastTarget === 'screen' && !canTargetScreen)
     ) {
       setBroadcastTarget(defaultTarget);
-      setSelectedTargetIds([]);
+      setSelectedTargetIds(
+        defaultTarget === 'department'
+          ? (allowedDepts[0]?.id ? [allowedDepts[0].id] : [])
+          : defaultTarget === 'screen'
+          ? (allowedScreens[0]?.id ? [allowedScreens[0].id] : [])
+          : []
+      );
     }
   }, [broadcastTarget, canTargetAll, canTargetDept, canTargetScreen, defaultTarget]);
 
@@ -130,10 +141,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
         });
       } else {
         const isVideo = selectedMedia.type === 'video';
-        const fallbackId = broadcastTarget === 'department' ? allowedDepts[0]?.id : allowedScreens[0]?.id;
-        const finalTargetIds = selectedTargetIds.length > 0 ? selectedTargetIds : fallbackId ? [fallbackId] : [];
+        const validSet = new Set(
+          broadcastTarget === 'department'
+            ? allowedDepts.map((d) => d.id)
+            : allowedScreens.map((s) => s.id)
+        );
+        const finalTargetIds = Array.from(new Set(selectedTargetIds.filter((id) => validSet.has(id))));
         if (finalTargetIds.length === 0) {
-          throw new Error(`Please select at least one permitted ${broadcastTarget}`);
+          throw new Error(`Please select at least one ${broadcastTarget === 'department' ? 'department' : 'screen'}.`);
         }
         
         await api.post('/campaigns', {
@@ -155,7 +170,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       onRefresh?.();
       setTimeout(() => setBroadcastFeedback(null), 5000);
     } catch (err: any) {
-      setBroadcastFeedback(`Error creating broadcast: ${err.message}`);
+      setBroadcastFeedback(`Error creating broadcast: ${err?.response?.data?.message || err.message}`);
     } finally {
       setIsBroadcasting(false);
     }
@@ -390,7 +405,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 {canTargetAll && (
                   <button
                     type="button"
-                    onClick={() => setBroadcastTarget('all')}
+                    onClick={() => {
+                      setBroadcastTarget('all');
+                      setSelectedTargetIds([]);
+                    }}
                     className={broadcastTarget === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
                     style={{ width: '100%' }}
                   >
@@ -400,7 +418,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 {canTargetDept && (
                   <button
                     type="button"
-                    onClick={() => setBroadcastTarget('department')}
+                    onClick={() => {
+                      setBroadcastTarget('department');
+                      setSelectedTargetIds(allowedDepts[0]?.id ? [allowedDepts[0].id] : []);
+                    }}
                     className={broadcastTarget === 'department' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
                     style={{ width: '100%' }}
                   >
@@ -410,7 +431,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 {canTargetScreen && (
                   <button
                     type="button"
-                    onClick={() => setBroadcastTarget('screen')}
+                    onClick={() => {
+                      setBroadcastTarget('screen');
+                      setSelectedTargetIds(allowedScreens[0]?.id ? [allowedScreens[0].id] : []);
+                    }}
                     className={broadcastTarget === 'screen' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
                     style={{ width: '100%' }}
                   >

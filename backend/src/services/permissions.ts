@@ -913,7 +913,13 @@ export function hasScopeAccess(
 export function canViewFloors(p: AuthPrincipal): boolean {
   if (p.isSuperAdmin) return true;
   const t = p.permissions.tabs;
-  return Boolean(t.floorOverview || t.departments);
+  return Boolean(
+    t.floorOverview ||
+      t.departments ||
+      t.screens ||
+      p.permissions.actions.header.pairNewTvBtn ||
+      p.permissions.actions.dashboard.pairNewTvBtn
+  );
 }
 
 export function hasFloorManagementPerm(p: AuthPrincipal): boolean {

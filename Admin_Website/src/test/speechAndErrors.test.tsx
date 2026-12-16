@@ -9,9 +9,15 @@ import { NoticeSpeechModal } from '../components/NoticeSpeechModal';
 import { BulkSoundModal } from '../components/BulkSoundModal';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { LiveFeeds } from '../pages/LiveFeeds';
+import { PairScreenModal } from '../components/PairScreenModal';
+import { ScreenDetailModal } from '../components/ScreenDetailModal';
+import { CampaignsPage } from '../pages/Campaigns';
+import { Dashboard } from '../pages/Dashboard';
 import { PermissionProvider } from '../context/PermissionContext';
 import { parseBulkDispatchResult, parseNoticeSpeechResponse } from '../utils/dispatchResults';
-import { AuthUser, Department, Screen, UserPermissions } from '../types';
+import { buildFloorLocationOptions, resolveDepartmentFloorLocation } from '../utils/floorOptions';
+import { formatMediaBytes, optimizeImageForTv } from '../utils/imageOptimizer';
+import { AuthUser, Campaign, Department, Floor, MediaItem, Screen, UserPermissions } from '../types';
 
 function makeFullPerms(): UserPermissions {
   return {
@@ -632,5 +638,270 @@ describe('LiveFeeds Refresh & ErrorBoundary', () => {
     await user.click(screen.getByText('Close'));
     expect(onClose).toHaveBeenCalledTimes(1);
     consoleErr.mockRestore();
+  });
+});
+
+describe('Campaign targeting scope, Floor-only TV location, None override, and Image optimizer helpers', () => {
+  const sampleFloors: Floor[] = [
+    { id: 'FL-1', name: 'Ground Floor, Block-A', sortOrder: 0, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'FL-2', name: '1st Floor, Block-B', sortOrder: 1, createdAt: '2026-01-01T00:00:00Z' },
+  ];
+
+  const twoDepts: Department[] = [
+    {
+      id: 'DEPT-1',
+      name: 'Cardiology',
+      code: 'CARD01',
+      floorId: 'FL-1',
+      floor: 'Ground Floor, Block-A',
+      doctorName: 'Dr. Sharma',
+      description: '',
+      defaultQueueUrl: 'https://hms.jjmhospitalkashipur.com/qd/CARD01',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'DEPT-2',
+      name: 'Orthopedics',
+      code: 'ORTH01',
+      floorId: 'FL-2',
+      floor: '1st Floor, Block-B',
+      doctorName: 'Dr. Verma',
+      description: '',
+      defaultQueueUrl: 'https://hms.jjmhospitalkashipur.com/qd/ORTH01',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const sampleMedia: MediaItem[] = [
+    {
+      id: 'MED-1',
+      title: 'OPD Banner',
+      type: 'image',
+      url: '/uploads/opd-banner.webp',
+      fileSize: 256000,
+      duration: 15,
+      tags: ['promo'],
+      category: 'General',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('builds floor-only Location options from Floors tab and resolves department floor', () => {
+    const opts = buildFloorLocationOptions(sampleFloors, twoDepts);
+    expect(opts).toEqual(['Ground Floor, Block-A', '1st Floor, Block-B']);
+    expect(resolveDepartmentFloorLocation(twoDepts[1], opts)).toBe('1st Floor, Block-B');
+    expect(resolveDepartmentFloorLocation(undefined, opts)).toBe('Ground Floor, Block-A');
+  });
+
+  it('renders Floor-only Location dropdown in PairScreenModal and defaults to selected department floor', async () => {
+    const user = userEvent.setup();
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <PairScreenModal
+          isOpen
+          onClose={vi.fn()}
+          departments={twoDepts}
+          floors={sampleFloors}
+          onScreenPaired={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    const floorSelect = screen.getByDisplayValue('Ground Floor, Block-A') as HTMLSelectElement;
+    expect(floorSelect.tagName).toBe('SELECT');
+    expect(Array.from(floorSelect.options).map((o) => o.value)).toEqual([
+      'Ground Floor, Block-A',
+      '1st Floor, Block-B',
+    ]);
+
+    const deptSelect = screen.getByDisplayValue(/Cardiology/) as HTMLSelectElement;
+    await user.selectOptions(deptSelect, 'DEPT-2');
+    expect(floorSelect.value).toBe('1st Floor, Block-B');
+  });
+
+  it('renders Floor-only Location dropdown and None (No Override) label in ScreenDetailModal', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, commands: [] } } as never);
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <ScreenDetailModal
+          isOpen
+          screen={sampleScreens[0]}
+          departments={twoDepts}
+          floors={sampleFloors}
+          campaigns={[]}
+          onClose={vi.fn()}
+          onRefreshList={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /Configuration/i }));
+
+    expect(
+      screen.getByRole('option', { name: /None \(No Override — Follow Target Scope & Queue\)/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Auto \(Follow Target Priorities\)/i })).toBeNull();
+    expect(screen.getByText('Location (Floor)')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '1st Floor, Block-B' })).toBeInTheDocument();
+  });
+
+  it('CampaignsPage prevents empty or "all" leakage when creating/editing Department & Single Screen targets', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } } as never);
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({ data: { success: true } } as never);
+    const existingGlobal: Campaign = {
+      id: 'CMP-1',
+      name: 'Existing All TVs Promo',
+      description: '',
+      type: 'global',
+      targetIds: ['all'],
+      mediaId: 'MED-1',
+      priority: 50,
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <CampaignsPage
+          campaigns={[existingGlobal]}
+          media={sampleMedia}
+          departments={twoDepts}
+          screens={sampleScreens}
+          onOpenGlobalModal={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    // 1. Create Single Screen campaign
+    await user.click(screen.getByRole('button', { name: /Create Campaign/i }));
+    await user.type(screen.getByPlaceholderText(/Free Cardiology Checkup Camp/i), 'Single TV Ad');
+    await user.click(screen.getByRole('button', { name: 'Single Screen' }));
+    await user.click(screen.getByLabelText(/OPD TV Online/i));
+    await user.click(screen.getByLabelText(/OPD TV Offline/i));
+    await user.click(screen.getByRole('button', { name: /Publish Campaign/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/campaigns',
+        expect.objectContaining({
+          name: 'Single TV Ad',
+          type: 'screen',
+          targetIds: ['SCR-OFF-2'],
+        })
+      );
+    });
+
+    // 2. Edit existing global campaign -> switch to Department, strips 'all' cleanly
+    await user.click(screen.getByTitle('Edit Campaign'));
+    await user.click(screen.getByRole('button', { name: 'Department' }));
+    await user.click(screen.getByLabelText(/Cardiology \(CARD01\)/i));
+    await user.click(screen.getByLabelText(/Orthopedics \(ORTH01\)/i));
+    await user.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        '/campaigns/CMP-1',
+        expect.objectContaining({
+          type: 'department',
+          targetIds: ['DEPT-2'],
+        })
+      );
+    });
+  });
+
+  it('Dashboard Hospital Broadcast resets targetIds on scope switch and sends valid scoped targets', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } } as never);
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <Dashboard
+          screens={sampleScreens}
+          departments={twoDepts}
+          media={sampleMedia}
+          campaigns={[]}
+          onSelectScreen={vi.fn()}
+          onOpenPairModal={vi.fn()}
+          onOpenGlobalModal={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </PermissionProvider>
+    );
+
+    // Switch to Department -> Orthopedics -> Create Broadcast
+    await user.click(screen.getByRole('button', { name: 'Department' }));
+    await user.click(screen.getByLabelText(/Cardiology \(CARD01\)/i));
+    await user.click(screen.getByLabelText(/Orthopedics \(ORTH01\)/i));
+
+    const titleInput = screen.getByPlaceholderText(/Free Eye Health Checkup OPD Announcement/i);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Ortho Update');
+    await user.click(screen.getByRole('button', { name: /Create Broadcast/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/campaigns',
+        expect.objectContaining({
+          name: 'Ortho Update',
+          type: 'department',
+          targetIds: ['DEPT-2'],
+        })
+      );
+    });
+  });
+
+  it('formatMediaBytes and optimizeImageForTv behave safely for non-image files and byte formatting', async () => {
+    expect(formatMediaBytes(512)).toBe('512 B');
+    expect(formatMediaBytes(250 * 1024)).toBe('250 KB');
+    expect(formatMediaBytes(1.5 * 1024 * 1024)).toBe('1.50 MB');
+
+    const videoFile = new File(['dummy'], 'clip.mp4', { type: 'video/mp4' });
+    const res = await optimizeImageForTv(videoFile);
+    expect(res.wasOptimized).toBe(false);
+    expect(res.file).toBe(videoFile);
+    expect(res.dimensions).toBeUndefined();
   });
 });

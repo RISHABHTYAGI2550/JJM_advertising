@@ -17,10 +17,11 @@ import {
   Zap,
   Megaphone,
 } from 'lucide-react';
-import { AuthUser, Screen, Department, DeviceCommand, CommandType, Campaign } from '../types';
+import { AuthUser, Screen, Department, Floor, DeviceCommand, CommandType, Campaign } from '../types';
 import { api } from '../services/api';
 import { getSocket } from '../services/socket';
 import { hasQueueUrlMismatch, formatScreenContentLabel } from '../utils/visitingHours';
+import { buildFloorLocationOptions } from '../utils/floorOptions';
 import { usePermissions } from '../context/PermissionContext';
 import { ScreenSoundControl } from './ScreenSoundControl';
 import { AnnouncementModal } from './AnnouncementModal';
@@ -30,6 +31,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 interface ScreenDetailModalProps {
   screen: Screen | null;
   departments: Department[];
+  floors?: Floor[];
   campaigns: Campaign[];
   currentUser?: AuthUser | null;
   isOpen: boolean;
@@ -40,6 +42,7 @@ interface ScreenDetailModalProps {
 export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
   screen,
   departments,
+  floors = [],
   campaigns,
   isOpen,
   onClose,
@@ -79,6 +82,10 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
   const visibleDepartments = useMemo(
     () => filterAllowedDepartments(departments),
     [filterAllowedDepartments, departments]
+  );
+  const floorOptions = useMemo(
+    () => buildFloorLocationOptions(floors, visibleDepartments),
+    [floors, visibleDepartments]
   );
   const visibleCampaigns = useMemo(
     () => filterAllowedCampaigns(campaigns),
@@ -671,14 +678,26 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
                   </div>
 
                   <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Location</label>
-                    <input
-                      type="text"
-                      className="form-input"
+                    <label className="form-label">Location (Floor)</label>
+                    <select
+                      className="form-select"
                       value={location}
                       onChange={(e) => setLocation(e.target.value)}
                       required
-                    />
+                    >
+                      {location && !floorOptions.includes(location) && (
+                        <option value={location}>{location} (Current)</option>
+                      )}
+                      {floorOptions.length === 0 ? (
+                        <option value="Unassigned">Unassigned</option>
+                      ) : (
+                        floorOptions.map((flName) => (
+                          <option key={flName} value={flName}>
+                            {flName}
+                          </option>
+                        ))
+                      )}
+                    </select>
                   </div>
                 </>
               )}
@@ -777,7 +796,7 @@ export const ScreenDetailModal: React.FC<ScreenDetailModalProps> = ({
                     value={currentCampaignId}
                     onChange={(e) => setCurrentCampaignId(e.target.value)}
                   >
-                    <option value="">Auto (Follow Target Priorities)</option>
+                    <option value="">None (No Override — Follow Target Scope &amp; Queue)</option>
                     <option value="NONE">Force Queue Only (No Ads)</option>
                     {visibleCampaigns.map((c) => (
                       <option key={c.id} value={c.id}>

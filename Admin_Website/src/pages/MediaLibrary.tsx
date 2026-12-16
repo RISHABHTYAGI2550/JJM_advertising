@@ -17,6 +17,7 @@ import { AuthUser, MediaItem } from '../types';
 import { api, getBackendBaseUrl } from '../services/api';
 import { usePermissions } from '../context/PermissionContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { formatMediaBytes, optimizeImageForTv, OptimizedImageResult } from '../utils/imageOptimizer';
 
 interface MediaLibraryPageProps {
   media: MediaItem[];
@@ -55,8 +56,32 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
   const [duration, setDuration] = useState(defaultAdDuration);
   const [category, setCategory] = useState('Posters');
   const [file, setFile] = useState<File | null>(null);
+  const [rawSelectedFile, setRawSelectedFile] = useState<File | null>(null);
+  const [autoOptimizeImage, setAutoOptimizeImage] = useState(true);
+  const [optimizationInfo, setOptimizationInfo] = useState<OptimizedImageResult | null>(null);
+  const [isOptimizing, setIsOptimizing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+
+  const prepareSelectedFile = async (chosen: File, shouldOptimize: boolean) => {
+    setRawSelectedFile(chosen);
+    if (!title) {
+      setTitle(chosen.name.replace(/\.[^/.]+$/, ''));
+    }
+    if (!chosen.type.startsWith('image/')) {
+      setFile(chosen);
+      setOptimizationInfo(null);
+      return;
+    }
+    setIsOptimizing(true);
+    try {
+      const res = await optimizeImageForTv(chosen, { autoOptimize: shouldOptimize });
+      setFile(res.file);
+      setOptimizationInfo(res);
+    } finally {
+      setIsOptimizing(false);
+    }
+  };
 
   // Filtering
   const filteredMedia = visibleMedia.filter((item) => {
@@ -83,12 +108,17 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
       formData.append('customUrl', customUrl);
       formData.append('duration', duration.toString());
       formData.append('category', category);
+      if (optimizationInfo?.dimensions) {
+        formData.append('dimensions', optimizationInfo.dimensions);
+      }
 
       await api.post('/media', formData);
       setShowUploadModal(false);
       setTitle('');
       setCustomUrl('');
       setFile(null);
+      setRawSelectedFile(null);
+      setOptimizationInfo(null);
       onRefresh();
     } catch (err: any) {
       alert(`Upload failed: ${err.message}`);
@@ -112,11 +142,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const dropped = e.dataTransfer.files[0];
-      setFile(dropped);
-      if (!title) {
-        setTitle(dropped.name.replace(/\.[^/.]+$/, ''));
-      }
+      void prepareSelectedFile(e.dataTransfer.files[0], autoOptimizeImage);
     }
   };
 
@@ -313,14 +339,29 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
                       flexWrap: 'wrap',
                     }}
                   >
-                    <span>{item.dimensions || '1920x1080'}</span>
+                    <span>{item.dimensions || (isVideo ? 'Video' : 'Image')}</span>
                     <span>•</span>
-                    <span>{item.fileSize ? `${Math.round(item.fileSize / 1024)} KB` : 'Cloud Asset'}</span>
+                    <span>{formatMediaBytes(item.fileSize)}</span>
                     <span>•</span>
                     <span style={{ color: '#0E805E', display: 'flex', alignItems: 'center', gap: '3px' }}>
                       <FileCheck size={11} /> SHA-256
                     </span>
                   </div>
+                  {!isVideo && item.fileSize && item.fileSize > 1.5 * 1024 * 1024 && (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        padding: '4px 8px',
+                        borderRadius: '4px',
+                        backgroundColor: 'var(--warning-subtle)',
+                        color: '#92400E',
+                        fontSize: '10px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Large for TV ({formatMediaBytes(item.fileSize)}) — re-upload with Auto-Optimize to remove loader
+                    </div>
+                  )}
                 </div>
 
                 {/* Actions */}
@@ -411,19 +452,67 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
                     style={{ display: 'none' }}
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
-                        setFile(e.target.files[0]);
-                        if (!title) setTitle(e.target.files[0].name.replace(/\.[^/.]+$/, ''));
+                        void prepareSelectedFile(e.target.files[0], autoOptimizeImage);
                       }
                     }}
                   />
                   <Upload size={28} color="var(--primary)" style={{ margin: '0 auto 8px' }} />
                   <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--dark)' }}>
-                    {file ? file.name : 'Click to select or drag and drop a file'}
+                    {isOptimizing ? 'Optimizing image for TV...' : file ? file.name : 'Click to select or drag and drop a file'}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                    PNG, JPG, MP4, WebM (Full HD 1920x1080 recommended, max 100MB)
+                    TV Recommended: <strong>1920×1080 px</strong> (16:9) &amp; <strong>under 1 MB</strong> (200–500 KB ideal). Auto-resized before upload.
                   </div>
                 </div>
+
+                {rawSelectedFile && rawSelectedFile.type.startsWith('image/') && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      backgroundColor: '#F3F0FF',
+                      border: '1px solid #DDD6FE',
+                      fontSize: '11px',
+                      color: '#4C1D95',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={autoOptimizeImage}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setAutoOptimizeImage(next);
+                          if (rawSelectedFile) {
+                            void prepareSelectedFile(rawSelectedFile, next);
+                          }
+                        }}
+                        style={{ accentColor: 'var(--primary)' }}
+                      />
+                      <span>Auto-optimize large images for fast TV loading (max 1920px, &lt; 1 MB)</span>
+                    </label>
+                    {optimizationInfo && (
+                      <div>
+                        {optimizationInfo.wasOptimized ? (
+                          <span>
+                            Ready for TV: <strong>{formatMediaBytes(optimizationInfo.originalSize)}</strong>
+                            {optimizationInfo.originalDimensions ? ` (${optimizationInfo.originalDimensions})` : ''} →{' '}
+                            <strong>{formatMediaBytes(optimizationInfo.optimizedSize)}</strong>
+                            {optimizationInfo.dimensions ? ` (${optimizationInfo.dimensions})` : ''}
+                          </span>
+                        ) : (
+                          <span>
+                            Size: <strong>{formatMediaBytes(optimizationInfo.optimizedSize)}</strong>
+                            {optimizationInfo.dimensions ? ` (${optimizationInfo.dimensions})` : ''} — already TV-ready
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Or Custom URL */}
                 <div className="form-group" style={{ marginBottom: 0 }}>
@@ -494,9 +583,9 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({
                 <button
                   type="submit"
                   className="btn btn-primary btn-sm"
-                  disabled={isUploading || (!file && !customUrl)}
+                  disabled={isUploading || isOptimizing || (!file && !customUrl)}
                 >
-                  {isUploading ? 'Uploading...' : 'Upload Media'}
+                  {isOptimizing ? 'Optimizing...' : isUploading ? 'Uploading...' : 'Upload Media'}
                 </button>
               </div>
             </form>

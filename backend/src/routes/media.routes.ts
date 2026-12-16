@@ -73,7 +73,7 @@ router.post(
   upload.single('file'),
   (req: Request, res: Response) => {
   const file = req.file;
-  const { title, duration, tags, category, customUrl } = req.body;
+  const { title, duration, tags, category, customUrl, dimensions } = req.body;
 
   let mediaUrl = customUrl;
   let mediaType: 'image' | 'video' | 'announcement' = 'image';
@@ -113,6 +113,7 @@ router.post(
     sha256Hash,
     fileSize: size,
     duration: duration ? parseInt(duration, 10) : settingsRepo.getSettings().defaultAdDuration,
+    dimensions: typeof dimensions === 'string' && dimensions.trim() ? dimensions.trim().slice(0, 40) : undefined,
     tags: tags ? (Array.isArray(tags) ? tags : tags.split(',').map((t: string) => t.trim())) : [],
     category: category || 'General',
     createdBy: req.authUser!.userId,

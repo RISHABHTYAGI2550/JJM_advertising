@@ -262,7 +262,14 @@ export const App: React.FC = () => {
           (t.floorOverview && (f.overview || f.editDepartments)) ||
           (t.emergency && eAct.broadcastScoped)
       );
-      const allowFloors = Boolean(sa || t.floorOverview || t.departments);
+      const allowFloors = Boolean(
+        sa ||
+          t.floorOverview ||
+          t.departments ||
+          t.screens ||
+          activeUser.permissions.actions.header.pairNewTvBtn ||
+          activeUser.permissions.actions.dashboard.pairNewTvBtn
+      );
       const allowMedia = Boolean(
         sa ||
           t.media ||
@@ -961,6 +968,7 @@ const AdminShell: React.FC<AdminShellProps> = ({
           isOpen={isPairModalOpen}
           onClose={() => setIsPairModalOpen(false)}
           departments={visibleDepartments}
+          floors={floors}
           onScreenPaired={onRefresh}
         />
       </ErrorBoundary>
@@ -975,6 +983,7 @@ const AdminShell: React.FC<AdminShellProps> = ({
           key={selectedScreen?.id || 'empty-screen'}
           screen={selectedScreen}
           departments={visibleDepartments}
+          floors={floors}
           campaigns={campaigns}
           currentUser={currentUser}
           isOpen={!!selectedScreen}
