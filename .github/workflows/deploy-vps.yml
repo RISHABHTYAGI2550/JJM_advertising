@@ -1,0 +1,78 @@
+name: Deploy JJM Advertising to VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jjm-advertising-production
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    name: Test, Build and Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Backend install
+        working-directory: backend
+        run: npm ci
+
+      - name: Backend tests
+        working-directory: backend
+        run: npm test
+
+      - name: Backend build
+        working-directory: backend
+        run: npm run build
+
+      - name: Admin install
+        working-directory: Admin_Website
+        run: npm ci
+
+      - name: Admin tests
+        working-directory: Admin_Website
+        run: npm test
+
+      - name: Admin production build
+        working-directory: Admin_Website
+        run: npm run build
+
+      - name: Configure deployment SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.JJM_VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.JJM_VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/jjm_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/jjm_deploy ~/.ssh/known_hosts
+
+      - name: Deploy to production VPS
+        env:
+          VPS_HOST: ${{ secrets.JJM_VPS_HOST }}
+        run: |
+          test -n "$VPS_HOST"
+          ssh \
+            -i ~/.ssh/jjm_deploy \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "jjm-deploy@$VPS_HOST" \
+            "deploy $GITHUB_SHA"
