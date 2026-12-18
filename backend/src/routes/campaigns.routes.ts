@@ -264,7 +264,7 @@ router.post(
       screenRepo.getAll().forEach((s) => {
         try {
           const config = resolverService.resolveScreenConfig(s.id);
-          io.to(`screen:${s.id}`).emit('config:update', { config });
+          io.to(`screen:${s.id}`).emit('config:update', { config, targetConfigVersion: config.configVersion });
         } catch (_) {}
       });
     }
@@ -419,7 +419,7 @@ router.post(
       screenRepo.getAll().forEach(s => {
         try {
           const config = resolverService.resolveScreenConfig(s.id);
-          io.to(`screen:${s.id}`).emit('config:update', { config });
+          io.to(`screen:${s.id}`).emit('config:update', { config, targetConfigVersion: config.configVersion });
         } catch (_) {}
       });
     }
@@ -554,7 +554,7 @@ router.patch(
       screenRepo.getAll().forEach(s => {
         try {
           const config = resolverService.resolveScreenConfig(s.id);
-          io.to(`screen:${s.id}`).emit('config:update', { config });
+          io.to(`screen:${s.id}`).emit('config:update', { config, targetConfigVersion: config.configVersion });
         } catch (_) {}
       });
     }
@@ -600,7 +600,7 @@ router.delete(
       screenRepo.getAll().forEach(s => {
         try {
           const config = resolverService.resolveScreenConfig(s.id);
-          io.to(`screen:${s.id}`).emit('config:update', { config });
+          io.to(`screen:${s.id}`).emit('config:update', { config, targetConfigVersion: config.configVersion });
         } catch (_) {}
       });
     }

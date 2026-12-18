@@ -8,6 +8,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
 import path from 'path';
 import { screenRepo } from './db/repositories/screenRepository';
+import { tvLogRepo, TV_LOG_RETENTION_DAYS } from './db/repositories/tvLogRepository';
 import { commandService } from './services/commandService';
 import { healthMonitor } from './services/healthMonitor';
 import { Logger } from './services/logger';
@@ -459,6 +460,20 @@ io.on('connection', (socket) => {
         undefined,
         (p) => canAccessScreenSocketTelemetry(p, screen, screenId)
       );
+      tvLogRepo.log({
+        screenId,
+        screenName: screen.name,
+        departmentId: screen.departmentId,
+        eventType: 'TV_ONLINE',
+        severity: 'info',
+        category: 'connection',
+        details: `TV connected live (App v${appVersion || '1.0.0'}).`,
+      });
+      emitAdminEvent(
+        'tv-logs:changed',
+        { screenId },
+        (p) => Boolean(p.permissions.tabs.audit && canAccessScreenSocketTelemetry(p, screen, screenId))
+      );
     }
   });
 
@@ -606,6 +621,20 @@ io.on('connection', (socket) => {
         undefined,
         (p) => canAccessScreenSocketTelemetry(p, scr || null, screenId)
       );
+      tvLogRepo.log({
+        screenId,
+        screenName: scr?.name || screenId,
+        departmentId: scr?.departmentId || null,
+        eventType: 'SOCKET_DISCONNECTED',
+        severity: 'warning',
+        category: 'connection',
+        details: `TV socket connection dropped / TV closed or lost network.`,
+      });
+      emitAdminEvent(
+        'tv-logs:changed',
+        { screenId },
+        (p) => Boolean(p.permissions.tabs.audit && canAccessScreenSocketTelemetry(p, scr || null, screenId))
+      );
     }
   });
 });
@@ -630,6 +659,13 @@ const reaperTimer = setInterval(() => {
   commandService.reapTimeouts();
 }, 10000);
 reaperTimer.unref();
+
+// Periodic 6-day retention cleanup for TV audit logs (every 1 hour)
+tvLogRepo.purgeExpired(TV_LOG_RETENTION_DAYS);
+const tvLogPurgeTimer = setInterval(() => {
+  tvLogRepo.purgeExpired(TV_LOG_RETENTION_DAYS);
+}, 60 * 60 * 1000);
+tvLogPurgeTimer.unref();
 
 // Safe Process Exception Handlers
 process.on('uncaughtException', (err) => {

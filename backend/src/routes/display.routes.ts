@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { commandRepo } from '../db/repositories/commandRepository';
 import { mediaRepo } from '../db/repositories/mediaRepository';
+import { tvLogRepo, CreateTvLogInput } from '../db/repositories/tvLogRepository';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
 import { resolverService } from '../services/resolverService';
 import { healthMonitor } from '../services/healthMonitor';
@@ -156,6 +157,62 @@ router.post('/:screenId/heartbeat', (req: Request, res: Response) => {
     healthStatus,
     timestamp: new Date().toISOString(),
   });
+});
+
+// Device TV Audit Logs ingestion (crash, sleep/wake, boot, close, campaign playback, media/webview errors)
+router.post('/:screenId/logs', (req: Request, res: Response) => {
+  const { screenId } = req.params;
+  const screen = screenRepo.getById(screenId);
+  if (!screen) {
+    return res.status(404).json({ success: false, message: 'Screen not registered' });
+  }
+
+  const providedToken =
+    typeof req.body?.deviceToken === 'string'
+      ? req.body.deviceToken.trim()
+      : typeof req.headers['x-device-token'] === 'string'
+        ? req.headers['x-device-token'].trim()
+        : '';
+
+  if (providedToken && screen.deviceToken && providedToken !== screen.deviceToken) {
+    return res.status(401).json({ success: false, message: 'Invalid device token for screen log submission' });
+  }
+
+  const rawEntries: any[] = Array.isArray(req.body?.logs)
+    ? req.body.logs.slice(0, 50)
+    : req.body && typeof req.body === 'object'
+      ? [req.body]
+      : [];
+
+  const validInputs: CreateTvLogInput[] = rawEntries
+    .filter((item) => item && typeof item === 'object' && (item.eventType || item.details))
+    .map((item) => ({
+      screenId: screen.id,
+      screenName: screen.name,
+      departmentId: screen.departmentId,
+      eventType: String(item.eventType || 'TV_EVENT'),
+      severity: item.severity,
+      category: item.category,
+      details: String(item.details || item.eventType || 'TV event recorded'),
+      campaignId: item.campaignId ? String(item.campaignId) : null,
+      campaignName: item.campaignName ? String(item.campaignName) : null,
+      metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : null,
+      timestamp: typeof item.timestamp === 'string' ? item.timestamp : undefined,
+    }));
+
+  if (validInputs.length === 0) {
+    return res.status(400).json({ success: false, message: 'At least one valid TV log entry is required' });
+  }
+
+  const created = tvLogRepo.logBatch(validInputs);
+
+  emitAdminEvent(
+    'tv-logs:changed',
+    { screenId: screen.id, count: created.length },
+    (p) => Boolean(p.permissions.tabs.audit && canAccessScreenSocketTelemetry(p, screen, screen.id))
+  );
+
+  return res.status(201).json({ success: true, count: created.length, logs: created });
 });
 
 export default router;

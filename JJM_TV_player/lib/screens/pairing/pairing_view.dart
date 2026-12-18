@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/config/app_config.dart';
+import '../../core/native/kiosk_channel.dart';
 import '../../core/network/api_service.dart';
 import '../../core/storage/storage_service.dart';
 import '../../core/websocket/socket_service.dart';
@@ -25,6 +26,7 @@ class _PairingViewState extends State<PairingView> {
   bool _isServerConnected = false;
   bool _isRetrying = false; // Guard: prevent concurrent background retries
   bool _isNavigatingToDisplay = false;
+  bool _isDefaultLauncher = true;
   int _retryBackoffSeconds = 3;
   int? _socketSessionToken;
   Timer? _refreshTimer;
@@ -41,6 +43,14 @@ class _PairingViewState extends State<PairingView> {
   void initState() {
     super.initState();
     _initPairing();
+    _checkLauncherStatus();
+  }
+
+  Future<void> _checkLauncherStatus() async {
+    final isDefault = await KioskChannel.isDefaultLauncher();
+    if (mounted) {
+      setState(() => _isDefaultLauncher = isDefault);
+    }
   }
 
   @override
@@ -438,11 +448,32 @@ class _PairingViewState extends State<PairingView> {
 
                   const SizedBox(height: 16),
 
-                  // Refresh Button (No server configuration inputs)
-                  TextButton.icon(
-                    onPressed: () => _initPairing(resetBackoff: true),
-                    icon: const Icon(Icons.refresh_rounded, color: Color(0xFF9D9AA8), size: 18),
-                    label: const Text("Re-check Server", style: TextStyle(color: Color(0xFF9D9AA8))),
+                  // Refresh Button & Default TV Launcher Setup
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () => _initPairing(resetBackoff: true),
+                        icon: const Icon(Icons.refresh_rounded, color: Color(0xFF9D9AA8), size: 18),
+                        label: const Text("Re-check Server", style: TextStyle(color: Color(0xFF9D9AA8))),
+                      ),
+                      if (!_isDefaultLauncher) ...[
+                        const SizedBox(width: 12),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await KioskChannel.openLauncherChooser();
+                            await Future.delayed(const Duration(seconds: 1));
+                            await _checkLauncherStatus();
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _lightPurple,
+                            side: BorderSide(color: _primaryPurple.withValues(alpha: 0.6)),
+                          ),
+                          icon: const Icon(Icons.home_outlined, size: 16),
+                          label: const Text("Set Default TV Home", style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ],
                   ),
 
                   const SizedBox(height: 4),

@@ -62,6 +62,7 @@ class ResolvedConfig {
   final String? serverTime;
   final List<PlaylistItem> playlist;
   final Map<String, dynamic> settings;
+  final Map<String, dynamic>? activeCampaign;
   final String? announcementTicker;
 
   ResolvedConfig({
@@ -76,6 +77,7 @@ class ResolvedConfig {
     this.serverTime,
     required this.playlist,
     required this.settings,
+    this.activeCampaign,
     this.announcementTicker,
   });
 
@@ -95,6 +97,9 @@ class ResolvedConfig {
       serverTime: json['serverTime']?.toString(),
       playlist: items,
       settings: json['settings'] as Map<String, dynamic>? ?? {},
+      activeCampaign: json['activeCampaign'] is Map
+          ? Map<String, dynamic>.from(json['activeCampaign'] as Map)
+          : null,
       announcementTicker: json['settings']?['announcementTicker'],
     );
   }
@@ -112,6 +117,7 @@ class ResolvedConfig {
       'serverTime': serverTime,
       'playlist': playlist.map((i) => i.toJson()).toList(),
       'settings': settings,
+      if (activeCampaign != null) 'activeCampaign': activeCampaign,
     };
   }
 }

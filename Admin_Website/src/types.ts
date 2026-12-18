@@ -287,6 +287,26 @@ export interface AuditLog {
   userId?: string;
 }
 
+export type TvLogSeverity = 'info' | 'warning' | 'error';
+export type TvLogCategory = 'lifecycle' | 'power' | 'crash' | 'playback' | 'connection' | 'error';
+
+export interface TvAuditLog {
+  id: string;
+  screenId: string;
+  screenName: string;
+  departmentId?: string | null;
+  departmentName?: string | null;
+  eventType: string;
+  severity: TvLogSeverity;
+  category: TvLogCategory;
+  details: string;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  metadata?: Record<string, any> | null;
+  timestamp: string;
+  createdAt: string;
+}
+
 export type UserRole = 'super_admin' | 'sub_user';
 
 export type ResourceScopeMode = 'all' | 'allowed_departments' | 'selected' | 'none';

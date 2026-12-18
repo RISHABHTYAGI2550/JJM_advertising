@@ -276,25 +276,29 @@ class SocketService {
   static void _startHeartbeat() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(Duration(seconds: _heartbeatSeconds), (_) {
-      if (_socket != null && _socket!.connected && _currentScreenId != null) {
-        _socket!.emit('screen:heartbeat', {
-          'screenId': _currentScreenId,
-          'currentContent': _currentContent,
-          'doctorStatus': _doctorStatus,
-          'playerVersion': AppConfig.appVersion,
-          'appliedConfigVersion': _appliedConfigVersion,
-          'mediaManifestVersion': _mediaManifestVersion,
-          'queueConnected': _queueConnected,
-          'isForeground': _isForeground,
-          'queueLastUpdateAt': _queueLastUpdateAt.toIso8601String(),
-          'actualVolume': _actualVolume,
-          'actualMuted': _actualMuted,
-          'isVolumeFixed': _isVolumeFixed,
-          'ttsHindiAvailable': _ttsHindiAvailable,
-          'ttsEnglishAvailable': _ttsEnglishAvailable,
-        });
-      }
+      emitHeartbeatNow();
     });
+  }
+
+  static void emitHeartbeatNow() {
+    if (_socket != null && _socket!.connected && _currentScreenId != null) {
+      _socket!.emit('screen:heartbeat', {
+        'screenId': _currentScreenId,
+        'currentContent': _currentContent,
+        'doctorStatus': _doctorStatus,
+        'playerVersion': AppConfig.appVersion,
+        'appliedConfigVersion': _appliedConfigVersion,
+        'mediaManifestVersion': _mediaManifestVersion,
+        'queueConnected': _queueConnected,
+        'isForeground': _isForeground,
+        'queueLastUpdateAt': _queueLastUpdateAt.toIso8601String(),
+        'actualVolume': _actualVolume,
+        'actualMuted': _actualMuted,
+        'isVolumeFixed': _isVolumeFixed,
+        'ttsHindiAvailable': _ttsHindiAvailable,
+        'ttsEnglishAvailable': _ttsEnglishAvailable,
+      });
+    }
   }
 
   static void sendSnapshot(String base64Image) {

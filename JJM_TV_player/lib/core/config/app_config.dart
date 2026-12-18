@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 class AppConfig {
-  static const String appVersion = "2.1.0-PROD";
+  static const String appVersion = "2.2.0-PROD";
   static const String defaultFallbackQueue = "https://hms.jjmhospitalkashipur.com/qd";
   static const String _defaultProductionBackendUrl = "https://tvads.jjmhospitalkashipur.com";
 

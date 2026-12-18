@@ -167,6 +167,7 @@ ResolvedConfig buildTestConfig({
   String screenId = 'SCR-TEST-1',
   int? volume,
   bool muted = false,
+  String powerState = 'on',
   String doctorStatus = 'ON_LEAVE',
   Map<String, dynamic>? emergency,
   Map<String, dynamic>? autoSpeak,
@@ -184,6 +185,7 @@ ResolvedConfig buildTestConfig({
     ],
     settings: {
       'kioskLock': false,
+      'powerState': powerState,
       'emergencySoundEnabled': true,
       'sound': {'volume': volume, 'muted': muted},
       if (autoSpeak != null) 'autoSpeak': autoSpeak,
@@ -704,6 +706,67 @@ void main() {
       expect(channels.hardwareMuted, isTrue);
       expect(channels.hardwareVolume, 25);
       expect(await StorageService.getPreEmergencySoundState(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+
+    testWidgets('Standby power off shows dark black overlay without white screen and wakes on powerState=on', (tester) async {
+      final serverCfgOff = buildTestConfig(
+        screenId: 'SCR-SLEEP',
+        powerState: 'off',
+      );
+      int reconcileHits = 0;
+      ApiService.setHttpClientForTest(MockClient((req) async {
+        if (req.url.path == '/api/display/SCR-SLEEP/reconcile') {
+          reconcileHits++;
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'success': true,
+              'screenId': 'SCR-SLEEP',
+              'configVersion': 5,
+              'mediaManifestVersion': 1,
+              'config': {
+                'screenId': serverCfgOff.screenId,
+                'screenName': serverCfgOff.screenName,
+                'departmentId': serverCfgOff.departmentId,
+                'departmentName': serverCfgOff.departmentName,
+                'queueUrl': serverCfgOff.queueUrl,
+                'playlist': [],
+                'settings': serverCfgOff.settings,
+              },
+              'activeEmergency': null,
+              'pendingCommands': [],
+            })),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      }));
+
+      await tester.pumpWidget(
+        const MaterialApp(home: DisplayEngine(screenId: 'SCR-SLEEP')),
+      );
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(reconcileHits, 1, reason: 'Reconcile must complete before checking standby state');
+      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(scaffold.backgroundColor, Colors.black);
+      expect(find.text('STANDBY • Control from Dashboard'), findsOneWidget);
+
+      // Wake TV back up via live Socket config:update push
+      final wakeConfig = buildTestConfig(screenId: 'SCR-SLEEP', powerState: 'on');
+      SocketService.onConfigUpdate?.call(wakeConfig);
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(find.text('STANDBY • Control from Dashboard'), findsNothing);
+      final awakeScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(awakeScaffold.backgroundColor, const Color(0xFF0B1329));
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

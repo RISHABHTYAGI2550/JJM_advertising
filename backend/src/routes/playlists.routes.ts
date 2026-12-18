@@ -4,17 +4,34 @@ import { mediaRepo } from '../db/repositories/mediaRepository';
 import { departmentRepo } from '../db/repositories/departmentRepository';
 import { campaignRepo } from '../db/repositories/campaignRepository';
 import { screenRepo } from '../db/repositories/screenRepository';
+import { resolverService } from '../services/resolverService';
 import { authorize } from '../services/authService';
 import {
   canViewPlaylists,
+  canViewScreens,
   filterPlaylistsForUser,
   findPlaylistOutOfScopeReason,
   hasMediaAccess,
   hasPlaylistAccess,
 } from '../services/permissions';
+import { emitAdminEvent } from '../services/socketPermissions';
+import { io } from '../server';
 
 const router = Router();
 const ALLOWED_PLAYLIST_FIELDS = new Set(['name', 'description', 'items', 'isDefault']);
+
+const pushPlaylistConfigUpdates = () => {
+  screenRepo.incrementAllTargetConfigVersions();
+  if (io) {
+    screenRepo.getAll().forEach((s) => {
+      try {
+        const config = resolverService.resolveScreenConfig(s.id);
+        io.to(`screen:${s.id}`).emit('config:update', { config, targetConfigVersion: config.configVersion });
+      } catch (_) {}
+    });
+  }
+  emitAdminEvent('screens:changed', undefined, (p) => canViewScreens(p));
+};
 
 router.get(
   '/',
@@ -161,6 +178,7 @@ router.patch(
     if (!playlist) {
       return res.status(404).json({ success: false, message: 'Playlist not found' });
     }
+    pushPlaylistConfigUpdates();
     auditRepo.log('UPDATE_PLAYLIST', 'Playlist', playlist.id, `Updated playlist ${playlist.name}`);
     return res.json({ success: true, playlist });
   }
@@ -208,6 +226,7 @@ router.delete(
     if (!success) {
       return res.status(404).json({ success: false, message: 'Playlist not found' });
     }
+    pushPlaylistConfigUpdates();
     auditRepo.log('DELETE_PLAYLIST', 'Playlist', req.params.id, `Deleted playlist ${req.params.id}`);
     return res.json({ success: true, message: 'Playlist deleted successfully' });
   }

@@ -104,8 +104,13 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   Timer? _reconcileRetryTimer;
   int _reconcileBackoffSeconds = 5;
   int? _socketSessionToken;
+  String? _deviceToken;
   bool _isHandlingUnpair = false;
   bool _isReconciling = false;
+  String? _activeReportedCampaignKey;
+  DateTime? _lastWebViewErrorLogAt;
+  bool _isFlushingLogs = false;
+  String? _lastMediaErrorUrl;
   DoctorScheduleEvaluation? _doctorScheduleEval;
   int _clockOffsetMs = 0;
   bool _wasDoctorUnavailable = false;
@@ -311,10 +316,53 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
         locked ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       );
     } catch (_) {}
+    // Keep OS sleep disabled on Hospital TVs so Socket.IO stays live for instant Dashboard control
     try {
-      await WakelockPlus.toggle(enable: locked);
+      await WakelockPlus.toggle(enable: true);
     } catch (_) {}
-    await KioskChannel.setKeepScreenOn(locked);
+    await KioskChannel.setKeepScreenOn(true);
+  }
+
+  void _logTvEvent({
+    required String eventType,
+    String severity = 'info',
+    String category = 'lifecycle',
+    required String details,
+    String? campaignId,
+    String? campaignName,
+  }) {
+    final entry = <String, dynamic>{
+      'eventType': eventType,
+      'severity': severity,
+      'category': category,
+      'details': details,
+      if (campaignId != null && campaignId.isNotEmpty) 'campaignId': campaignId,
+      if (campaignName != null && campaignName.isNotEmpty) 'campaignName': campaignName,
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    };
+    StorageService.enqueueTvLog(entry).then((_) => _flushTvLogs());
+  }
+
+  Future<void> _flushTvLogs() async {
+    if (_isFlushingLogs || _isHandlingUnpair) return;
+    _isFlushingLogs = true;
+    try {
+      final pending = await StorageService.consumePendingTvLogs();
+      if (pending.isEmpty) return;
+      final ok = await ApiService.submitTvLogs(
+        screenId: widget.screenId,
+        deviceToken: _deviceToken,
+        logs: pending,
+      );
+      if (!ok) {
+        for (final item in pending) {
+          await StorageService.enqueueTvLog(item);
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isFlushingLogs = false;
+    }
   }
 
   void _handleStaffExitTap() {
@@ -336,12 +384,25 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
           content: const Text('This returns the TV to the Android launcher while keeping pairing credentials saved.'),
           actions: [
             TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await KioskChannel.openLauncherChooser();
+              },
+              child: const Text('Set Default Launcher'),
+            ),
+            TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
+                _logTvEvent(
+                  eventType: 'APP_CLOSE',
+                  severity: 'warning',
+                  category: 'lifecycle',
+                  details: 'Hospital staff exited display app to TV Launcher.',
+                );
                 KioskChannel.minimizeApp();
               },
               child: const Text('Exit to TV Home'),
@@ -376,6 +437,29 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
   void didChangeAppLifecycleState(AppLifecycleState state) {
     bool isForeground = state == AppLifecycleState.resumed;
     SocketService.updateDiagnostics(isForeground: isForeground);
+    if (state == AppLifecycleState.resumed) {
+      _applyKioskPolicy(_isKioskLocked);
+      _logTvEvent(
+        eventType: 'APP_RESUMED',
+        severity: 'info',
+        category: 'lifecycle',
+        details: 'Hospital Signage app returned to foreground.',
+      );
+    } else if (state == AppLifecycleState.paused) {
+      _logTvEvent(
+        eventType: 'APP_BACKGROUND',
+        severity: 'warning',
+        category: 'lifecycle',
+        details: 'Hospital Signage app moved to background (TV home/other app opened).',
+      );
+    } else if (state == AppLifecycleState.detached) {
+      _logTvEvent(
+        eventType: 'APP_CLOSE',
+        severity: 'warning',
+        category: 'lifecycle',
+        details: 'Hospital Signage activity detached / closed by TV OS.',
+      );
+    }
   }
 
   void _transitionTo(DisplayState newState) {
@@ -535,14 +619,23 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     // STAGE 2: AUTHENTICATING
     _transitionTo(DisplayState.AUTHENTICATING);
     final creds = await StorageService.getCredentials();
+    _deviceToken = creds?['deviceToken'];
 
     _bindSocketCallbacks();
 
     _socketSessionToken = await SocketService.init(
       screenId: widget.screenId,
-      deviceToken: creds?['deviceToken'],
+      deviceToken: _deviceToken,
       appliedConfigVersion: _config?.configVersion ?? 0,
       mediaManifestVersion: _config?.mediaManifestVersion ?? 1,
+    );
+
+    // Log app boot and flush any crash logs saved from previous native/Dart failures
+    _logTvEvent(
+      eventType: 'APP_START',
+      severity: 'info',
+      category: 'lifecycle',
+      details: 'Hospital Signage app started (v${AppConfig.appVersion}).',
     );
 
     // STAGE 3: SYNCING (Authoritative REST State Reconciliation)
@@ -671,6 +764,7 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       StorageService.saveClockOffsetMs(_clockOffsetMs);
     }
 
+    final bool prevPowerOff = _isPowerOff;
     final queueUrlChanged = _loadedQueueUrl != newConfig.queueUrl;
     _config = newConfig;
     _itemTimer?.cancel();
@@ -679,6 +773,27 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     _currentIndex = 0;
     _isCampaignPaused = newConfig.settings['isPaused'] == true;
     _isPowerOff = newConfig.settings['powerState'] == 'off';
+    if (_isPowerOff) {
+      _stopCurrentSpeech();
+      if (_webViewController != null && !kIsWeb) {
+        _webViewController!.loadRequest(Uri.parse('about:blank')).catchError((_) {});
+      }
+      _webViewController = null;
+      _loadedQueueUrl = null;
+    }
+    if (prevPowerOff != _isPowerOff && fromServer) {
+      _logTvEvent(
+        eventType: _isPowerOff ? 'TV_SLEEP' : 'TV_WAKE',
+        severity: 'info',
+        category: 'power',
+        details: _isPowerOff
+            ? 'TV entered dark Sleep / Standby screen.'
+            : 'TV woke back ON to active signage/queue.',
+      );
+    }
+    if (prevPowerOff != _isPowerOff && mounted) {
+      setState(() {});
+    }
     _queueMonitor.updateThreshold(newConfig.staleThresholdSeconds);
     _refreshDoctorSchedule(triggerRebuild: false);
     _applyKioskPolicy(newConfig.settings['kioskLock'] != false);
@@ -735,8 +850,12 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
       heartbeatSeconds: parsedHeartbeat,
     );
 
-    if (!_isDoctorUnavailable && (queueUrlChanged || _webViewController == null)) {
+    if (!_isPowerOff && !_isDoctorUnavailable && (queueUrlChanged || _webViewController == null)) {
       _setupWebView(newConfig.queueUrl);
+    }
+
+    if (fromServer) {
+      SocketService.emitHeartbeatNow();
     }
 
     // Check embedded emergency in settings
@@ -772,8 +891,18 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                 _queueMonitor.notifyQueueUpdated();
                 _injectDOMMutationObserver();
               },
-              onWebResourceError: (_) {
+              onWebResourceError: (err) {
                 _queueMonitor.notifyConnectionError();
+                final now = DateTime.now();
+                if (_lastWebViewErrorLogAt == null || now.difference(_lastWebViewErrorLogAt!).inSeconds >= 60) {
+                  _lastWebViewErrorLogAt = now;
+                  _logTvEvent(
+                    eventType: 'WEBVIEW_ERROR',
+                    severity: 'error',
+                    category: 'error',
+                    details: 'OPD queue WebView error (${err.errorCode}): ${err.description}',
+                  );
+                }
               },
             ),
           )
@@ -844,10 +973,12 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
         _reconcileBackoffSeconds = 5;
         _reconcileRetryTimer?.cancel();
         _reconcileRetryTimer = null;
-        setState(() {
-          _applyResolvedConfig(config, fromServer: true);
-        });
+        _applyResolvedConfig(config, fromServer: true);
+        if (mounted) {
+          setState(() {});
+        }
         _startDisplayLoop();
+        SocketService.emitHeartbeatNow();
       }
     };
 
@@ -1753,8 +1884,32 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
 
     if (currentItem.type == 'queue' || currentItem.type == 'notice') {
       _stopActiveVideo();
+      if (_activeReportedCampaignKey != null) {
+        _logTvEvent(
+          eventType: 'CAMPAIGN_STOP',
+          severity: 'info',
+          category: 'playback',
+          details: 'Returned to ${currentItem.type == 'notice' ? 'Doctor Notice' : 'OPD Queue'}.',
+        );
+        _activeReportedCampaignKey = null;
+      }
       _transitionTo(DisplayState.QUEUE);
     } else {
+      final activeCamp = _config?.activeCampaign;
+      final campId = activeCamp?['id']?.toString();
+      final campName = activeCamp?['name']?.toString() ?? currentItem.title;
+      final reportKey = '${campId ?? currentItem.id}|$campName';
+      if (_activeReportedCampaignKey != reportKey) {
+        _activeReportedCampaignKey = reportKey;
+        _logTvEvent(
+          eventType: 'CAMPAIGN_PLAY',
+          severity: 'info',
+          category: 'playback',
+          campaignId: campId,
+          campaignName: campName,
+          details: 'Started playing "$campName" (${currentItem.type}, ${durationSeconds}s).',
+        );
+      }
       _transitionTo(DisplayState.AD_PLAYBACK);
       if (currentItem.type == 'video' && currentItem.mediaUrl != null) {
         _playVideo(currentItem.mediaUrl!, currentItem.muted);
@@ -1812,12 +1967,24 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
         } else {
           controller.dispose(); // Discard if no longer the active controller
         }
-      }).catchError((_) {
+      }).catchError((err) {
+        _logTvEvent(
+          eventType: 'MEDIA_ERROR',
+          severity: 'error',
+          category: 'error',
+          details: 'Video playback failed for "$url": $err',
+        );
         if (mounted && _videoController == controller) {
           _nextPlaylistItem();
         }
       });
-    } catch (_) {
+    } catch (err) {
+      _logTvEvent(
+        eventType: 'MEDIA_ERROR',
+        severity: 'error',
+        category: 'error',
+        details: 'Video initialization error for "$url": $err',
+      );
       _nextPlaylistItem();
     }
   }
@@ -1854,37 +2021,72 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
     return PopScope(
       canPop: !_isKioskLocked,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0B1329),
-        body: RotatedBox(
-          quarterTurns: quarterTurns,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // LAYER 1: Doctor OPD Live Queue (WebView never mounted/visible while doctor unavailable)
-              if (!_isDoctorUnavailable && !_isPowerOff) ...[
-                if (!kIsWeb && _webViewController != null)
-                  WebViewWidget(controller: _webViewController!)
-                else
-                  _buildQueuePlaceholder(),
-              ],
+        backgroundColor: _isPowerOff ? Colors.black : const Color(0xFF0B1329),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (!_isPowerOff)
+              RotatedBox(
+                quarterTurns: quarterTurns,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // LAYER 1: Doctor OPD Live Queue (WebView never mounted/visible while doctor unavailable)
+                    if (!_isDoctorUnavailable) ...[
+                      if (!kIsWeb && _webViewController != null)
+                        WebViewWidget(controller: _webViewController!)
+                      else
+                        _buildQueuePlaceholder(),
+                    ],
 
-              // LAYER 2: Scheduled Campaign Ad (Video / Poster Overlay — keeps normal rotation)
-              if (isAdActive)
-                _buildAdOverlay(currentItem, mediaUrl),
+                    // LAYER 2: Scheduled Campaign Ad (Video / Poster Overlay — keeps normal rotation)
+                    if (isAdActive)
+                      _buildAdOverlay(currentItem, mediaUrl),
 
-              // LAYER 2.5: Branded Doctor On-Leave / Off-Hours Overlay (replaces ONLY the queue)
-              if (showDoctorOverlay)
-                _buildOffHoursOverlay(_doctorScheduleEval!),
+                    // LAYER 2.5: Branded Doctor On-Leave / Off-Hours Overlay (replaces ONLY the queue)
+                    if (showDoctorOverlay)
+                      _buildOffHoursOverlay(_doctorScheduleEval!),
 
-              // LAYER 3: Emergency Broadcast Override
-              if (isEmergencyActive)
-                _buildEmergencyOverlay(emergency),
+                    // LAYER 3: Emergency Broadcast Override
+                    if (isEmergencyActive)
+                      _buildEmergencyOverlay(emergency),
 
-              // LAYER 4: State Diagnostics Pill (Only when doctor is available)
-              if ((_currentState == DisplayState.RECOVERING || _currentState == DisplayState.DEGRADED) && !_isDoctorUnavailable)
-                _buildStatusPill(),
+                    // LAYER 4: State Diagnostics Pill (Only when doctor is available)
+                    if ((_currentState == DisplayState.RECOVERING || _currentState == DisplayState.DEGRADED) && !_isDoctorUnavailable)
+                      _buildStatusPill(),
 
-              // Staff exit hotspot (5 taps in top-left corner within 3s)
+                    // Staff exit hotspot (5 taps in top-left corner within 3s)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      width: 80,
+                      height: 80,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _handleStaffExitTap,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+            if (_isPowerOff) ...[
+              const Positioned.fill(
+                child: ColoredBox(color: Colors.black),
+              ),
+              Positioned(
+                bottom: 16,
+                right: 20,
+                child: Text(
+                  'STANDBY • Control from Dashboard',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.14),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
               Positioned(
                 top: 0,
                 left: 0,
@@ -1896,11 +2098,8 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
                   child: const SizedBox.expand(),
                 ),
               ),
-
-              if (_isPowerOff)
-                Container(color: Colors.black),
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -1972,31 +2171,42 @@ class _DisplayEngineState extends State<DisplayEngine> with SingleTickerProvider
               placeholder: (_, __) => const Center(
                 child: CircularProgressIndicator(color: Color(0xFF6B3A8A)),
               ),
-              errorWidget: (_, err, ___) => Container(
-                color: const Color(0xFF0B1329),
-                child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.broken_image, size: 64, color: Colors.white38),
-                      const SizedBox(height: 12),
-                      Text(
-                        item?.title ?? 'Advertisement',
-                        style: const TextStyle(fontSize: 20, color: Colors.white),
-                      ),
-                      const SizedBox(height: 8),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Text(
-                          url,
-                          style: const TextStyle(fontSize: 12, color: Colors.white38),
-                          textAlign: TextAlign.center,
+              errorWidget: (_, err, ___) {
+                if (_lastMediaErrorUrl != url) {
+                  _lastMediaErrorUrl = url;
+                  _logTvEvent(
+                    eventType: 'MEDIA_ERROR',
+                    severity: 'error',
+                    category: 'error',
+                    details: 'Image load failed for "${item?.title ?? url}": $err',
+                  );
+                }
+                return Container(
+                  color: const Color(0xFF0B1329),
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.broken_image, size: 64, color: Colors.white38),
+                        const SizedBox(height: 12),
+                        Text(
+                          item?.title ?? 'Advertisement',
+                          style: const TextStyle(fontSize: 20, color: Colors.white),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 8),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            url,
+                            style: const TextStyle(fontSize: 12, color: Colors.white38),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             )
           else
             _buildQueuePlaceholder(),

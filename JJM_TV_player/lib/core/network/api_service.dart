@@ -111,7 +111,9 @@ class ApiService {
           return Map<String, dynamic>.from(data['session'] as Map);
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ApiService.reconcileState] error: $e');
+    }
     return null;
   }
 
@@ -127,7 +129,9 @@ class ApiService {
           return Map<String, dynamic>.from(data['settings']);
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ApiService.reconcileState] error: $e');
+    }
     return null;
   }
 
@@ -200,7 +204,9 @@ class ApiService {
           );
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ApiService.reconcileState] error: $e');
+    }
     return null;
   }
 
@@ -289,5 +295,34 @@ class ApiService {
       }
     } catch (_) {}
     return HeartbeatStatus.transientError;
+  }
+
+  /// Submits queued TV lifecycle, sleep, crash, and campaign playback audit logs to backend.
+  static Future<bool> submitTvLogs({
+    required String screenId,
+    String? deviceToken,
+    required List<Map<String, dynamic>> logs,
+  }) async {
+    if (logs.isEmpty) return true;
+    try {
+      final baseUrl = await getBaseUrl();
+      final url = Uri.parse('$baseUrl/api/display/$screenId/logs');
+      final res = await _httpClient
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              if (deviceToken != null && deviceToken.isNotEmpty) 'x-device-token': deviceToken,
+            },
+            body: jsonEncode({
+              if (deviceToken != null && deviceToken.isNotEmpty) 'deviceToken': deviceToken,
+              'logs': logs,
+            }),
+          )
+          .timeout(requestTimeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
   }
 }

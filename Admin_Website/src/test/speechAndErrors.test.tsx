@@ -13,6 +13,7 @@ import { PairScreenModal } from '../components/PairScreenModal';
 import { ScreenDetailModal } from '../components/ScreenDetailModal';
 import { CampaignsPage } from '../pages/Campaigns';
 import { Dashboard } from '../pages/Dashboard';
+import { AuditLogsPage } from '../pages/AuditLogs';
 import { PermissionProvider } from '../context/PermissionContext';
 import { parseBulkDispatchResult, parseNoticeSpeechResponse } from '../utils/dispatchResults';
 import { buildFloorLocationOptions, resolveDepartmentFloorLocation } from '../utils/floorOptions';
@@ -903,5 +904,69 @@ describe('Campaign targeting scope, Floor-only TV location, None override, and I
     expect(res.wasOptimized).toBe(false);
     expect(res.file).toBe(videoFile);
     expect(res.dimensions).toBeUndefined();
+  });
+
+  it('AuditLogsPage renders Admin Activity tab and TV Events & Crashes tab with 6-day retention', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        retentionDays: 6,
+        logs: [
+          {
+            id: 'TVL-1',
+            screenId: 'SCR-ON-1',
+            screenName: 'OPD TV Online',
+            departmentId: 'DEPT-1',
+            departmentName: 'Cardiology',
+            eventType: 'APP_CRASH',
+            severity: 'error',
+            category: 'crash',
+            details: 'WebView renderer exited unexpectedly',
+            campaignId: 'CMP-1',
+            campaignName: 'Cardio Awareness',
+            timestamp: '2026-12-18T05:00:00Z',
+            createdAt: '2026-12-18T05:00:00Z',
+          },
+        ],
+      },
+    } as never);
+
+    render(
+      <PermissionProvider
+        user={SA_USER}
+        registry={[]}
+        templates={[]}
+        accessDeniedMessage={null}
+        clearAccessDenied={vi.fn()}
+        logout={vi.fn()}
+        refreshAuth={async () => SA_USER}
+      >
+        <AuditLogsPage
+          logs={[
+            {
+              id: 'AUD-1',
+              action: 'PAIR_DEVICE',
+              entity: 'Screen',
+              entityId: 'SCR-ON-1',
+              details: 'Paired TV cleanly',
+              timestamp: '2026-12-18T04:00:00Z',
+              userId: 'Super Admin',
+            },
+          ]}
+          screens={sampleScreens}
+        />
+      </PermissionProvider>
+    );
+
+    expect(screen.getByText('Paired TV cleanly')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /TV Events & Crashes/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('WebView renderer exited unexpectedly')).toBeInTheDocument();
+      expect(screen.getByText('Cardio Awareness')).toBeInTheDocument();
+      expect(screen.getByText(/6 days/i)).toBeInTheDocument();
+    });
   });
 });

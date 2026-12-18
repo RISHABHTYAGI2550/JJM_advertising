@@ -126,13 +126,10 @@ export class ResolverService {
       });
     }
 
-    // 4. Default Playlist resolution
-    let playlist = playlistRepo.getById(screen.playlistId || '');
+    // 4. Default Playlist resolution (only when explicitly assigned to screen or its department)
+    let playlist = screen.playlistId ? playlistRepo.getById(screen.playlistId) : undefined;
     if (!playlist && department?.defaultPlaylistId) {
       playlist = playlistRepo.getById(department.defaultPlaylistId);
-    }
-    if (!playlist) {
-      playlist = playlistRepo.getAll().find((p) => p.isDefault) || playlistRepo.getAll()[0];
     }
 
     const playlistItems: PlaylistItem[] = playlist?.items.length

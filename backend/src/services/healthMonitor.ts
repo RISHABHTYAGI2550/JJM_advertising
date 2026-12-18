@@ -1,5 +1,6 @@
 import { screenRepo } from '../db/repositories/screenRepository';
 import { emergencyRepo } from '../db/repositories/emergencyRepository';
+import { tvLogRepo } from '../db/repositories/tvLogRepository';
 import { settingsRepo } from '../db/repositories/settingsRepository';
 import { HealthStatus, Screen } from '../types';
 import { Logger } from './logger';
@@ -82,6 +83,15 @@ export class HealthMonitor {
           });
           isChanged = true;
           Logger.warn(`Screen ${screen.name} (${screen.id}) timed out after ${Math.round(diffSec)}s. Marked OFFLINE.`);
+          tvLogRepo.log({
+            screenId: screen.id,
+            screenName: screen.name,
+            departmentId: screen.departmentId,
+            eventType: 'TV_OFFLINE',
+            severity: 'warning',
+            category: 'connection',
+            details: `No heartbeat received for ${Math.round(diffSec)}s; watchdog marked TV offline.`,
+          });
         }
       } else if (screen.connectionStatus === 'online') {
         screenRepo.update(screen.id, {

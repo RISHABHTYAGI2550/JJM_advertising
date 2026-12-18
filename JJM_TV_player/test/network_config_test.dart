@@ -180,4 +180,56 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  group('TV Crash & Audit Telemetry buffering', () {
+    test('consumes native crash log and enqueued TV events cleanly', () async {
+      SharedPreferences.setMockInitialValues({
+        'pending_tv_crash_log': jsonEncode({
+          'eventType': 'APP_CRASH',
+          'severity': 'error',
+          'category': 'crash',
+          'details': 'Simulated native crash',
+        }),
+      });
+
+      await StorageService.enqueueTvLog({
+        'eventType': 'APP_START',
+        'severity': 'info',
+        'category': 'lifecycle',
+        'details': 'App booted',
+      });
+
+      final consumed = await StorageService.consumePendingTvLogs();
+      expect(consumed.length, 2);
+      expect(consumed[0]['eventType'], 'APP_CRASH');
+      expect(consumed[1]['eventType'], 'APP_START');
+
+      final secondRead = await StorageService.consumePendingTvLogs();
+      expect(secondRead, isEmpty);
+    });
+
+    test('submitTvLogs posts batch logs to display logs endpoint with device token', () async {
+      String? capturedPath;
+      Map<String, dynamic>? capturedBody;
+
+      ApiService.setHttpClientForTest(MockClient((req) async {
+        capturedPath = req.url.path;
+        capturedBody = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode({'success': true, 'count': 1}), 201);
+      }));
+
+      final ok = await ApiService.submitTvLogs(
+        screenId: 'SCR-501',
+        deviceToken: 'DEV-TOK-501',
+        logs: [
+          {'eventType': 'TV_SLEEP', 'details': 'Dashboard enabled sleep mode'},
+        ],
+      );
+
+      expect(ok, isTrue);
+      expect(capturedPath, '/api/display/SCR-501/logs');
+      expect(capturedBody?['deviceToken'], 'DEV-TOK-501');
+      expect((capturedBody?['logs'] as List).length, 1);
+    });
+  });
 }

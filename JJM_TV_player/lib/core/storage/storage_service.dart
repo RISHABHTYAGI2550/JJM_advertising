@@ -18,6 +18,8 @@ class StorageService {
   static const String _keyAutoSpeakEnabled = "auto_speak_enabled";
   static const String _keyAutoSpeakInterval = "auto_speak_interval";
   static const String _keyAutoSpeakLanguage = "auto_speak_language";
+  static const String _keyPendingTvLogs = "pending_tv_audit_logs";
+  static const String _keyPendingNativeCrash = "pending_tv_crash_log";
 
   static Future<void> saveBackendUrl(String url) async {
     final prefs = await SharedPreferences.getInstance();
@@ -206,5 +208,46 @@ class StorageService {
       } catch (_) {}
     }
     return null;
+  }
+
+  static Future<void> enqueueTvLog(Map<String, dynamic> entry) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existingRaw = prefs.getString(_keyPendingTvLogs);
+      final List<dynamic> list = existingRaw != null ? (jsonDecode(existingRaw) as List<dynamic>) : [];
+      list.add(entry);
+      if (list.length > 50) {
+        list.removeRange(0, list.length - 50);
+      }
+      await prefs.setString(_keyPendingTvLogs, jsonEncode(list));
+    } catch (_) {}
+  }
+
+  static Future<List<Map<String, dynamic>>> consumePendingTvLogs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final List<Map<String, dynamic>> out = [];
+      final nativeCrashRaw = prefs.getString(_keyPendingNativeCrash);
+      if (nativeCrashRaw != null && nativeCrashRaw.trim().isNotEmpty) {
+        await prefs.remove(_keyPendingNativeCrash);
+        try {
+          final parsed = jsonDecode(nativeCrashRaw);
+          if (parsed is Map) out.add(Map<String, dynamic>.from(parsed));
+        } catch (_) {}
+      }
+      final existingRaw = prefs.getString(_keyPendingTvLogs);
+      if (existingRaw != null && existingRaw.trim().isNotEmpty) {
+        await prefs.remove(_keyPendingTvLogs);
+        try {
+          final list = jsonDecode(existingRaw) as List<dynamic>;
+          for (final item in list) {
+            if (item is Map) out.add(Map<String, dynamic>.from(item));
+          }
+        } catch (_) {}
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
   }
 }

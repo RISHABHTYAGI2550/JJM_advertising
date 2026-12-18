@@ -919,7 +919,7 @@ const AdminShell: React.FC<AdminShellProps> = ({
           )}
 
           {activeTab === 'audit' && canAccessPage('audit') && (
-            <AuditLogsPage logs={auditLogs} currentUser={currentUser} />
+            <AuditLogsPage logs={auditLogs} screens={screens} currentUser={currentUser} />
           )}
 
           {activeTab === 'settings' && canAccessPage('settings') && (

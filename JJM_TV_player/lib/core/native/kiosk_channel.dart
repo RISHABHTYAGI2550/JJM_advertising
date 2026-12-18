@@ -55,6 +55,28 @@ class KioskChannel {
     } catch (_) {}
   }
 
+  /// Checks whether JJM Hospital Signage is currently the default Android TV Home Launcher
+  static Future<bool> isDefaultLauncher() async {
+    if (kIsWeb) return true;
+    try {
+      final res = await _channel.invokeMethod<bool>('isDefaultLauncher');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens Android Home / Launcher chooser so staff can set this app as default on boot
+  static Future<bool> openLauncherChooser() async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('openLauncherChooser');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Gets current system audio metrics: volume 0-100%, muted status, isVolumeFixed
   static Future<Map<String, dynamic>> getVolume() async {
     if (kIsWeb) return {'volume': 100, 'muted': false, 'isVolumeFixed': false};

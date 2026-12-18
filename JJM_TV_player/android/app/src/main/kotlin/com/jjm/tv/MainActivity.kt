@@ -2,12 +2,14 @@ package com.jjm.tv
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
@@ -15,7 +17,11 @@ import androidx.annotation.NonNull
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.jjm.tv/kiosk"
@@ -24,14 +30,93 @@ class MainActivity : FlutterActivity() {
     private var ttsInitializing = false
     private val ttsPendingCallbacks = mutableListOf<() -> Unit>()
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var partialWakeLock: PowerManager.WakeLock? = null
+    private var keepScreenAwake = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashRecorder()
         super.onCreate(savedInstanceState)
-        // Keep TV screen awake during operation
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyKeepScreenOnFlag(true)
+        acquirePartialWakeLock()
 
         // Initialize Android TextToSpeech engine early to verify installed voices
         initTtsEngine(null)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyKeepScreenOnFlag(keepScreenAwake)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyKeepScreenOnFlag(keepScreenAwake)
+        }
+    }
+
+    private fun applyKeepScreenOnFlag(enabled: Boolean) {
+        keepScreenAwake = enabled
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    setTurnScreenOn(true)
+                    setShowWhenLocked(true)
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+                }
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    private fun acquirePartialWakeLock() {
+        try {
+            if (partialWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                partialWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jjm:signage_cpu_wakelock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (partialWakeLock?.isHeld != true) {
+                partialWakeLock?.acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun installCrashRecorder() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        if (previousHandler is CrashRecorderHandler) return
+        Thread.setDefaultUncaughtExceptionHandler(CrashRecorderHandler(applicationContext, previousHandler))
+    }
+
+    private class CrashRecorderHandler(
+        private val context: Context,
+        private val previous: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            try {
+                val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val stackSummary = throwable.stackTrace.take(8).joinToString(" <- ") {
+                    "${it.className}.${it.methodName}:${it.lineNumber}"
+                }
+                val payload = JSONObject().apply {
+                    put("eventType", "APP_CRASH")
+                    put("severity", "error")
+                    put("category", "crash")
+                    put("timestamp", sdf.format(Date()))
+                    put("details", "Native Android crash on thread ${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message ?: "Unknown"} [$stackSummary]")
+                }.toString()
+                val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                prefs.edit().putString("flutter.pending_tv_crash_log", payload).commit()
+            } catch (_: Exception) {}
+            previous?.uncaughtException(thread, throwable)
+        }
     }
 
     private fun initTtsEngine(onReady: (() -> Unit)? = null) {
@@ -61,6 +146,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            if (partialWakeLock?.isHeld == true) {
+                partialWakeLock?.release()
+            }
+            partialWakeLock = null
+        } catch (_: Exception) {}
         try {
             textToSpeech?.stop()
             textToSpeech?.shutdown()
@@ -122,14 +213,35 @@ class MainActivity : FlutterActivity() {
                 }
                 "setKeepScreenOn" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: true
-                    runOnUiThread {
-                        if (enabled) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                    }
+                    applyKeepScreenOnFlag(enabled)
                     result.success(true)
+                }
+                "isDefaultLauncher" -> {
+                    try {
+                        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                        val resolveInfo = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                        result.success(resolveInfo?.activityInfo?.packageName == packageName)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "openLauncherChooser" -> {
+                    try {
+                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        try {
+                            startActivity(Intent.createChooser(homeIntent, "Select JJM Hospital Signage as Default TV Home"))
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_HOME_SETTINGS).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            })
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
                 }
                 "getVolume" -> {
                     try {

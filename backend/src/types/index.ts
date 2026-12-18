@@ -554,6 +554,26 @@ export interface AuditLog {
   userId?: string;
 }
 
+export type TvLogSeverity = 'info' | 'warning' | 'error';
+export type TvLogCategory = 'lifecycle' | 'power' | 'crash' | 'playback' | 'connection' | 'error';
+
+export interface TvAuditLog {
+  id: string;
+  screenId: string;
+  screenName: string;
+  departmentId?: string | null;
+  departmentName?: string | null;
+  eventType: string;
+  severity: TvLogSeverity;
+  category: TvLogCategory;
+  details: string;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  metadata?: Record<string, any> | null;
+  timestamp: string;
+  createdAt: string;
+}
+
 export interface ResolvedDisplayConfig {
   screenId: string;
   screenName: string;

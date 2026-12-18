@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { pairingRepo, auditRepo } from '../db/repositories/miscRepositories';
+import { tvLogRepo } from '../db/repositories/tvLogRepository';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { deviceRepo } from '../db/repositories/deviceRepository';
 import { settingsRepo } from '../db/repositories/settingsRepository';
@@ -105,7 +106,7 @@ export class PairingService {
         lastHeartbeatAt: new Date().toISOString(),
         currentContent: 'queue',
         currentCampaignId: null,
-        playlistId: 'PL-DEFAULT',
+        playlistId: null,
         deviceToken,
         playerVersion: meta.version || '1.0.0',
         deviceMetadata: meta,
@@ -119,6 +120,15 @@ export class PairingService {
     pairingRepo.save(session);
 
     auditRepo.log('PAIR_DEVICE', 'Screen', screen.id, `Device ${deviceId} paired with code ${pairingCode} as ${screen.name}`);
+    tvLogRepo.log({
+      screenId: screen.id,
+      screenName: screen.name,
+      departmentId: screen.departmentId,
+      eventType: 'TV_PAIRED',
+      severity: 'info',
+      category: 'lifecycle',
+      details: `Paired device ${deviceId} cleanly as "${screen.name}" (pairing code ${pairingCode}).`,
+    });
     return { screen, session };
   }
 
@@ -135,6 +145,15 @@ export class PairingService {
     });
 
     auditRepo.log('UNPAIR_DEVICE', 'Screen', screenId, `Device unpaired from screen ${screen.name}`);
+    tvLogRepo.log({
+      screenId,
+      screenName: screen.name,
+      departmentId: screen.departmentId,
+      eventType: 'TV_UNPAIRED',
+      severity: 'warning',
+      category: 'lifecycle',
+      details: `TV device unpaired from Admin Console (${screen.name}).`,
+    });
     return updated;
   }
 }

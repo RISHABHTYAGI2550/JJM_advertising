@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { screenRepo } from '../db/repositories/screenRepository';
 import { commandRepo } from '../db/repositories/commandRepository';
 import { auditRepo, playlistRepo } from '../db/repositories/miscRepositories';
+import { tvLogRepo } from '../db/repositories/tvLogRepository';
 import { campaignRepo } from '../db/repositories/campaignRepository';
 import { departmentRepo } from '../db/repositories/departmentRepository';
 import { pairingService } from '../services/pairingService';
@@ -296,7 +297,7 @@ router.post(
       healthStatus: 'OFFLINE',
       currentContent: 'queue',
       currentCampaignId: null,
-      playlistId: playlistId || 'PL-DEFAULT',
+      playlistId: playlistId || null,
       deviceToken: null,
       playerVersion: '1.0.0',
       lastHeartbeat: null,
@@ -1218,11 +1219,12 @@ router.post(
       return res.status(404).json({ success: false, message: 'Screen not found' });
     }
     const newPaused = !screen.isPaused;
+    const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
     const updated = screenRepo.update(screen.id, { isPaused: newPaused });
 
     if (io) {
       const config = resolverService.resolveScreenConfig(screen.id);
-      io.to(`screen:${screen.id}`).emit('config:update', { config });
+      io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
     }
     emitAdminEvent('screens:changed', undefined, (p) =>
       canAccessScreenSocketTelemetry(p, screen, screen.id)
@@ -1252,17 +1254,35 @@ router.post(
     }
 
     const powerState = state === 'off' ? 'off' : 'on';
+    const newTargetVersion = screenRepo.incrementTargetConfigVersion(screen.id);
     const updated = screenRepo.update(screen.id, { powerState });
 
     if (io) {
       const config = resolverService.resolveScreenConfig(screen.id);
-      io.to(`screen:${screen.id}`).emit('config:update', { config });
+      io.to(`screen:${screen.id}`).emit('config:update', { config, targetConfigVersion: newTargetVersion });
     }
     emitAdminEvent('screens:changed', undefined, (p) =>
       canAccessScreenSocketTelemetry(p, screen, screen.id)
     );
 
     auditRepo.log('POWER_STATE', 'Screen', screen.id, `Set screen power state to ${powerState}`);
+    tvLogRepo.log({
+      screenId: screen.id,
+      screenName: screen.name,
+      departmentId: screen.departmentId,
+      eventType: powerState === 'off' ? 'TV_SLEEP' : 'TV_WAKE',
+      severity: 'info',
+      category: 'power',
+      details:
+        powerState === 'off'
+          ? `Dashboard put "${screen.name}" into Sleep / Standby mode.`
+          : `Dashboard woke "${screen.name}" back ON from Sleep / Standby mode.`,
+    });
+    emitAdminEvent(
+      'tv-logs:changed',
+      { screenId: screen.id },
+      (p) => Boolean(p.permissions.tabs.audit && canAccessScreenSocketTelemetry(p, screen, screen.id))
+    );
     return res.json({ success: true, powerState, screen: updated });
   }
 );

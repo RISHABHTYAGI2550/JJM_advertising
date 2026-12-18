@@ -315,12 +315,32 @@ export function initDatabaseSchema() {
       user_id TEXT
     );
 
+    -- TV Device Audit Logs (6-day rolling retention, shown in Admin Dashboard only)
+    CREATE TABLE IF NOT EXISTS tv_audit_logs (
+      id TEXT PRIMARY KEY,
+      screen_id TEXT NOT NULL,
+      screen_name TEXT,
+      department_id TEXT,
+      department_name TEXT,
+      event_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      category TEXT NOT NULL DEFAULT 'lifecycle',
+      details TEXT NOT NULL,
+      campaign_id TEXT,
+      campaign_name TEXT,
+      metadata_json TEXT,
+      timestamp TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     -- Create Indexes for performance
     CREATE INDEX IF NOT EXISTS idx_screens_department ON screens(department_id);
     CREATE INDEX IF NOT EXISTS idx_screens_health ON screens(health_status);
     CREATE INDEX IF NOT EXISTS idx_campaign_targets ON campaign_targets(campaign_id, target_type, target_id);
     CREATE INDEX IF NOT EXISTS idx_commands_screen ON device_commands(screen_id, status);
     CREATE INDEX IF NOT EXISTS idx_emergency_active ON emergency_events(is_active);
+    CREATE INDEX IF NOT EXISTS idx_tv_audit_logs_timestamp ON tv_audit_logs(timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_tv_audit_logs_screen ON tv_audit_logs(screen_id, timestamp DESC);
   `);
 
   // Ensure initial system version sequence exists
