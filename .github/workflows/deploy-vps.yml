@@ -55,31 +55,28 @@ jobs:
       - name: Configure deployment SSH
         env:
           VPS_SSH_KEY_B64: ${{ secrets.JJM_VPS_SSH_KEY_B64 }}
-          VPS_KNOWN_HOSTS: ${{ secrets.JJM_VPS_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s' "$VPS_SSH_KEY_B64" | base64 --decode > ~/.ssh/jjm_deploy
-          printf '%s\\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/jjm_deploy ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/jjm_deploy
           ssh-keygen -y -f ~/.ssh/jjm_deploy > ~/.ssh/jjm_deploy.pub
           ACTUAL_FINGERPRINT="$(ssh-keygen -lf ~/.ssh/jjm_deploy.pub | awk '{print $2}')"
           EXPECTED_FINGERPRINT="SHA256:c6C2Du83GR57fwzQ2WI/YAIcQiVoIPiqYokXhJoKZ1I"
           test "$ACTUAL_FINGERPRINT" = "$EXPECTED_FINGERPRINT"
-          echo "Deployment SSH key format and fingerprint verified."
+          printf '%s\\n' '201.18.206.2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNDpi0B0uRrOr1+q3391irWV0Fp9VHYlRPauu+PXUCn' > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          echo "Deployment key and pinned VPS host key configured."
 
       - name: Deploy to production VPS
-        env:
-          VPS_HOST: ${{ secrets.JJM_VPS_HOST }}
         run: |
           set -euo pipefail
-          test -n "$VPS_HOST"
           ssh \
             -i ~/.ssh/jjm_deploy \
             -o BatchMode=yes \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 \
-            "jjm-deploy@$VPS_HOST" \
+            "jjm-deploy@201.18.206.2" \
             "deploy $GITHUB_SHA"
